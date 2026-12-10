@@ -12,6 +12,7 @@ import { canonicalize, moveRow, toOrderEntries } from '../lib/folder-list'
 import { moveFolderRow, orderFolders } from '../lib/preset-tree'
 import { joinPromptSections } from '@shared/char-sections'
 import { sceneSeedFrom } from '@shared/scene-seed'
+import { splitSceneArchive, type SceneArchive, type SceneArchiveKind } from '@shared/scene-archive'
 import { enabledCharacters, useCharactersStore } from './characters-store'
 import {
   enqueueBlockedMessage,
@@ -26,9 +27,16 @@ let loadSeq = 0 // load() 비동기 응답 순서 보장용
 let imagesSeq = 0 // loadImages() 비동기 응답 순서 보장용
 
 interface ScenesState {
+  /** 목록에 보이는 프리셋 (보관한 것은 archivedPresets에) */
   presets: ScenePreset[]
-  /** 작품별 프리셋 폴더 */
+  /** 작품별 프리셋 폴더 (보관한 것은 archivedFolders에) */
   presetFolders: ListFolder[]
+  /** 보관함: 사용자가 보관한 폴더·프리셋 번호 */
+  sceneArchive: SceneArchive
+  /** 보관돼 목록에서 숨은 폴더 (보관한 폴더와 그 하위 폴더) */
+  archivedFolders: ListFolder[]
+  /** 보관돼 목록에서 숨은 프리셋 (폴더째 보관한 것 포함) */
+  archivedPresets: ScenePreset[]
   activePresetId: number
   scenes: Scene[]
   selectedId: number | null // 상세로 연 씬
@@ -68,6 +76,8 @@ interface ScenesState {
   renamePresetFolder: (id: number, name: string) => Promise<void>
   setPresetFolderCollapsed: (id: number, collapsed: boolean) => Promise<void>
   deletePresetFolder: (id: number) => Promise<void>
+  /** 폴더·프리셋을 보관하거나(목록에서 숨김) 보관함에서 꺼낸다. 씬·그림은 그대로. 됐으면 true */
+  setArchived: (kind: SceneArchiveKind, id: number, archived: boolean) => Promise<boolean>
 
   load: () => Promise<void>
   select: (id: number | null) => void
@@ -202,7 +212,8 @@ export function buildSceneRequest(
           imageBase64: src.imageBase64,
           maskBase64: src.maskBase64,
           strength: base.i2iStrength ?? 0.7,
-          noise: base.i2iNoise ?? 0
+          noise: base.i2iNoise ?? 0,
+          ...(src.sourceFilePath ? { sourceFilePath: src.sourceFilePath } : {})
         }
       : undefined
   }
@@ -223,6 +234,9 @@ function indexScenes(presetId: number, sceneIds: number[]): void {
 export const useScenesStore = create<ScenesState>((set, get) => ({
   presets: [],
   presetFolders: [],
+  sceneArchive: { folders: [], presets: [] },
+  archivedFolders: [],
+  archivedPresets: [],
   activePresetId: 1,
   scenes: [],
   selectedId: null,
@@ -241,12 +255,20 @@ export const useScenesStore = create<ScenesState>((set, get) => ({
 
   loadPresets: async (loadScenes = true) => {
     const list = await window.nais.invoke('scenePresets:list', undefined)
-    const items = list.items
+    // 보관한 폴더·프리셋은 목록에서 빼 따로 든다 (끌어 옮기기·순서 저장은 보이는 것만 다룬다)
+    const split = splitSceneArchive(list.folders, list.items, list.archive)
+    const items = split.presets
     // 하위 폴더를 상위 폴더 바로 뒤에 둔 순서로 들고 있어야 공용 정렬·저장 규약이 맞는다
-    const folders = orderFolders(list.folders)
-    set({ presets: canonicalize(folders, items), presetFolders: folders })
+    const folders = orderFolders(split.folders)
+    set({
+      presets: canonicalize(folders, items),
+      presetFolders: folders,
+      sceneArchive: list.archive,
+      archivedFolders: split.archivedFolders,
+      archivedPresets: split.archivedPresets
+    })
     if (!items.some((p) => p.id === get().activePresetId) && items[0]) {
-      // 보던 프리셋이 지워졌으면 그 씬을 가리키던 상세·선택도 비운다
+      // 보던 프리셋이 지워졌거나 보관됐으면 그 씬을 가리키던 상세·선택도 비운다
       set({
         activePresetId: items[0].id,
         selectedId: null,
@@ -349,6 +371,16 @@ export const useScenesStore = create<ScenesState>((set, get) => ({
     const items = get().presets.map((p) => (p.folderId === id ? { ...p, folderId: null } : p))
     set({ presetFolders: folders, presets: canonicalize(folders, items) })
     await window.nais.invoke('scenePresetFolders:delete', { id })
+  },
+  setArchived: async (kind, id, archived) => {
+    const result = await window.nais.invoke('scenePresets:setArchived', { kind, id, archived })
+    if (!result.ok) {
+      toast(result.message, 'error')
+      return false
+    }
+    // 보던 프리셋을 보관했으면 다른 프리셋으로 넘어가므로 씬도 다시 읽는다
+    await get().loadPresets()
+    return true
   },
   setPresetDefaultResolution: async (id, width, height) => {
     set({

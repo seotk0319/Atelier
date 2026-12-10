@@ -487,6 +487,8 @@ function StorageSection(): React.JSX.Element {
   const [autoSave, setAutoSave] = useState(true)
   const [format, setFormat] = useState('png')
   const [dateFolders, setDateFolders] = useState(true)
+  const [colorGradeAuto, setColorGradeAuto] = useState(false)
+  const [colorGradePercent, setColorGradePercent] = useState(40)
   const [libraryMode, setLibraryMode] = useState<'classic' | 'folders'>('classic')
   const stripExif = useStorageSettingsStore((s) => s.stripExif)
   const historyDeleteFile = useStorageSettingsStore((s) => s.historyDeleteFile)
@@ -505,6 +507,15 @@ function StorageSection(): React.JSX.Element {
     void window.nais
       .invoke('settings:get', { key: 'date_folders' })
       .then(({ value }) => setDateFolders(value !== '0'))
+    void window.nais
+      .invoke('settings:get', { key: 'color_grade_auto' })
+      .then(({ value }) => setColorGradeAuto(value === '1'))
+    void window.nais.invoke('settings:get', { key: 'color_grade_percent' }).then(({ value }) => {
+      const n = Number(value)
+      if (value != null && value !== '' && Number.isFinite(n)) {
+        setColorGradePercent(Math.round(Math.max(0, Math.min(100, n)) / 10) * 10)
+      }
+    })
     void window.nais
       .invoke('settings:get', { key: 'library_view_mode' })
       .then(({ value }) => setLibraryMode(value === 'folders' ? 'folders' : 'classic'))
@@ -530,6 +541,42 @@ function StorageSection(): React.JSX.Element {
               void window.nais.invoke('settings:set', { key: 'date_folders', value: v ? '1' : '0' })
             }}
           />
+        </Row>
+        <Row
+          label="저장할 때 색감 보정"
+          hint="새 그림에 자동 적용 · 원본 보관"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Slider
+                min={0}
+                max={100}
+                step={10}
+                value={[colorGradePercent]}
+                onValueChange={([v]) => {
+                  setColorGradePercent(v)
+                  void window.nais.invoke('settings:set', {
+                    key: 'color_grade_percent',
+                    value: String(v)
+                  })
+                }}
+                className="w-28"
+              />
+              <span className="w-10 text-right text-[13px] font-semibold tabular-nums text-ink">
+                {colorGradePercent}%
+              </span>
+            </div>
+            <Switch
+              checked={colorGradeAuto}
+              onCheckedChange={(v) => {
+                setColorGradeAuto(v)
+                void window.nais.invoke('settings:set', {
+                  key: 'color_grade_auto',
+                  value: v ? '1' : '0'
+                })
+              }}
+            />
+          </div>
         </Row>
         <Row
           label="숙련자 옵션 · 라이브러리 화면"

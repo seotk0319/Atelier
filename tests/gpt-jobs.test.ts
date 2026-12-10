@@ -14,7 +14,8 @@ vi.mock('../src/main/images/storage', () => ({
     kind: 'gpt',
     seed: 0,
     createdAt: '',
-    virtualFolderId: null
+    virtualFolderId: null,
+    gradePercent: null
   })
 }))
 vi.mock('../src/main/db', () => ({ getDb: () => ({}) }))

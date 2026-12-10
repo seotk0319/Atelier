@@ -14,6 +14,7 @@ import { getDb } from '../db'
 import { normalizeSceneSeed } from '../../shared/scene-seed'
 import { parseBaseRefs, sceneOrPresetRefs, serializeBaseRefs } from '../../shared/base-refs'
 import { libraryRoot, sceneDir, scenePresetDir } from '../images/storage'
+import { removeImageFiles, unlinkGradeOriginal } from '../images/color-grade-file'
 import { relocateSceneImages, removeIfEmpty, type RelocateResult } from './relocate'
 import {
   planSceneZipEntries,
@@ -517,11 +518,14 @@ export function returnReservations(returned: { sceneId: number; count: number }[
   })()
 }
 
-/** 모든 프리셋의 예약 총합 */
-export function reservedTotal(): number {
+/** 모든 프리셋의 예약 총합. excludePresetIds(보관한 프리셋)의 예약은 세지 않는다 */
+export function reservedTotal(excludePresetIds: number[] = []): number {
+  const where = excludePresetIds.length
+    ? ` WHERE preset_id NOT IN (${placeholders(excludePresetIds.length)})`
+    : ''
   const row = getDb()
-    .prepare('SELECT COALESCE(SUM(reserve_count), 0) AS t FROM gen_scenes')
-    .get() as { t: number }
+    .prepare(`SELECT COALESCE(SUM(reserve_count), 0) AS t FROM gen_scenes${where}`)
+    .get(...excludePresetIds) as { t: number }
   return row.t
 }
 
@@ -580,21 +584,19 @@ export function bulkClearFavorites(ids: number[]): void {
     .run(...ids)
 }
 
-/** 선택 씬들의 생성 이미지를 전부 삭제 (DB 행 + 파일). 대량이라 파일은 best-effort */
+/** 선택 씬들의 생성 이미지를 전부 삭제 (DB 행 + 파일 + 색감 원본). 대량이라 파일은 best-effort */
 export function bulkClearImages(ids: number[]): number {
   if (ids.length === 0) return 0
   const db = getDb()
   const rows = db
-    .prepare(`SELECT file_path FROM images WHERE scene_id IN (${placeholders(ids.length)})`)
-    .all(...ids) as { file_path: string }[]
+    .prepare(
+      `SELECT i.file_path, g.original_path
+       FROM images i LEFT JOIN image_grades g ON g.image_id = i.id
+       WHERE i.scene_id IN (${placeholders(ids.length)})`
+    )
+    .all(...ids) as { file_path: string; original_path: string | null }[]
   db.prepare(`DELETE FROM images WHERE scene_id IN (${placeholders(ids.length)})`).run(...ids)
-  for (const r of rows) {
-    try {
-      unlinkSync(r.file_path)
-    } catch {
-      // 파일이 이미 없으면 무시
-    }
-  }
+  for (const r of rows) removeImageFiles(r.file_path, r.original_path)
   return rows.length
 }
 
@@ -602,9 +604,16 @@ export function bulkClearImages(ids: number[]): number {
 /** 선별 없음: 파일 삭제에 실패하면 기록을 보존하고 다음 씬으로 이동하지 않는다. */
 export function clearCurationImages(sceneId: number): { deleted: number; error?: string } {
   const db = getDb()
-  const rows = db.prepare('SELECT id, file_path FROM images WHERE scene_id = ?').all(sceneId) as {
+  const rows = db
+    .prepare(
+      `SELECT i.id, i.file_path, g.original_path
+       FROM images i LEFT JOIN image_grades g ON g.image_id = i.id
+       WHERE i.scene_id = ?`
+    )
+    .all(sceneId) as {
     id: number
     file_path: string
+    original_path: string | null
   }[]
   const remove = db.prepare('DELETE FROM images WHERE id = ? AND scene_id = ?')
   let deleted = 0
@@ -619,6 +628,7 @@ export function clearCurationImages(sceneId: number): { deleted: number; error?:
         }
       }
     }
+    unlinkGradeOriginal(row.original_path)
     remove.run(row.id, sceneId)
     deleted++
   }
@@ -640,8 +650,11 @@ export function sceneImages(
   ).c
   const rows = db
     .prepare(
-      `SELECT i.id, i.file_path, b.thumbnail, i.seed, i.favorite
-       FROM images i LEFT JOIN image_blobs b ON b.image_id = i.id
+      `SELECT i.id, i.file_path, b.thumbnail, i.seed, i.favorite,
+              g.percent AS grade_percent, g.original_path AS grade_original_path
+       FROM images i
+       LEFT JOIN image_blobs b ON b.image_id = i.id
+       LEFT JOIN image_grades g ON g.image_id = i.id
        WHERE i.scene_id = ?${favoritesOnly ? ' AND i.favorite = 1' : ''}
        ORDER BY i.id DESC LIMIT ? OFFSET ?`
     )
@@ -651,6 +664,8 @@ export function sceneImages(
     thumbnail: Buffer | null
     seed: number | null
     favorite: number
+    grade_percent: number | null
+    grade_original_path: string | null
   }[]
   return {
     total,
@@ -659,25 +674,25 @@ export function sceneImages(
       filePath: r.file_path,
       thumbnail: r.thumbnail ? r.thumbnail.toString('base64') : '',
       seed: r.seed,
-      favorite: r.favorite === 1
+      favorite: r.favorite === 1,
+      gradePercent: r.grade_percent ?? null,
+      gradeHasOriginal: r.grade_original_path != null
     }))
   }
 }
 
-/** 씬의 즐겨찾기 제외 전체 삭제 (파일 포함) — 반환: 삭제 수 (N5) */
+/** 씬의 즐겨찾기 제외 전체 삭제 (파일 + 색감 원본 포함) — 반환: 삭제 수 (N5) */
 export function deleteNonFavorites(sceneId: number): number {
   const db = getDb()
   const rows = db
-    .prepare('SELECT id, file_path FROM images WHERE scene_id = ? AND favorite = 0')
-    .all(sceneId) as { id: number; file_path: string }[]
+    .prepare(
+      `SELECT i.id, i.file_path, g.original_path
+       FROM images i LEFT JOIN image_grades g ON g.image_id = i.id
+       WHERE i.scene_id = ? AND i.favorite = 0`
+    )
+    .all(sceneId) as { id: number; file_path: string; original_path: string | null }[]
   db.prepare('DELETE FROM images WHERE scene_id = ? AND favorite = 0').run(sceneId)
-  for (const r of rows) {
-    try {
-      unlinkSync(r.file_path)
-    } catch {
-      // 무시
-    }
-  }
+  for (const r of rows) removeImageFiles(r.file_path, r.original_path)
   return rows.length
 }
 
@@ -689,30 +704,28 @@ export function setImageFavorite(id: number, favorite: boolean): void {
 
 /** 히스토리 전체 비우기 — 모든 이미지 레코드+원본 파일 삭제 (씬 이미지 포함) */
 /** 앱 내부 라이브러리(자동 저장 OFF 보관소) 파일만 실제 삭제 — 유저 저장 폴더 파일은 보존 */
-function unlinkIfInternal(filePath: string): void {
+function unlinkIfInternal(filePath: string, gradeOriginalPath?: string | null): void {
   const rel = relative(libraryRoot(), filePath)
   if (rel.startsWith('..') || isAbsolute(rel)) return // 저장 폴더 파일 → 보존
-  try {
-    unlinkSync(filePath)
-  } catch {
-    // 무시
-  }
+  // 내부 파일은 그림과 함께 색감 원본도 지운다 (그림이 사라지면 원본만 남을 까닭이 없다)
+  removeImageFiles(filePath, gradeOriginalPath)
 }
 
-/** 히스토리 전체 비우기 — deleteFiles가 아니면 외부 저장 파일을 보존한다. */
+/** 히스토리 전체 비우기 — deleteFiles가 아니면 외부 저장 파일과 색감 원본을 보존한다. */
 export function clearAllImages(deleteFiles: boolean): number {
   const db = getDb()
-  const rows = db.prepare('SELECT file_path FROM images').all() as { file_path: string }[]
+  const rows = db
+    .prepare(
+      `SELECT i.file_path, g.original_path
+       FROM images i LEFT JOIN image_grades g ON g.image_id = i.id`
+    )
+    .all() as { file_path: string; original_path: string | null }[]
   db.prepare('DELETE FROM images').run()
   for (const r of rows) {
     if (deleteFiles) {
-      try {
-        unlinkSync(r.file_path)
-      } catch {
-        // 이미 없는 파일은 무시한다.
-      }
+      removeImageFiles(r.file_path, r.original_path)
     } else {
-      unlinkIfInternal(r.file_path)
+      unlinkIfInternal(r.file_path, r.original_path)
     }
   }
   return rows.length
@@ -725,23 +738,24 @@ export function clearAllReservations(): void {
 
 /**
  * 이미지 삭제.
- * - deleteFile=true: 파일까지 삭제 (씬 상세의 명시적 삭제)
- * - deleteFile=false: 기록만 삭제, 파일 보존 (히스토리 삭제 — 내부 라이브러리 파일만 정리)
+ * - deleteFile=true: 파일과 색감 원본까지 삭제 (씬 상세의 명시적 삭제)
+ * - deleteFile=false: 기록만 삭제, 파일과 색감 원본 보존 (히스토리 삭제 — 내부 라이브러리 파일만 정리)
  */
 export function deleteImage(id: number, deleteFile: boolean): void {
   const db = getDb()
-  const r = db.prepare('SELECT file_path FROM images WHERE id = ?').get(id) as
-    { file_path: string } | undefined
+  const r = db
+    .prepare(
+      `SELECT i.file_path, g.original_path
+       FROM images i LEFT JOIN image_grades g ON g.image_id = i.id
+       WHERE i.id = ?`
+    )
+    .get(id) as { file_path: string; original_path: string | null } | undefined
   db.prepare('DELETE FROM images WHERE id = ?').run(id)
   if (!r) return
   if (deleteFile) {
-    try {
-      unlinkSync(r.file_path)
-    } catch {
-      // 무시
-    }
+    removeImageFiles(r.file_path, r.original_path)
   } else {
-    unlinkIfInternal(r.file_path)
+    unlinkIfInternal(r.file_path, r.original_path)
   }
 }
 

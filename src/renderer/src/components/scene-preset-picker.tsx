@@ -9,6 +9,7 @@ import {
 import { restrictToParentElement, restrictToVerticalAxis } from '@dnd-kit/modifiers'
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -32,6 +33,7 @@ import { cn } from '../lib/utils'
 import { askConfirm, askText } from '../stores/dialog-store'
 import { useScenesStore } from '../stores/scenes-store'
 import { toast } from '../stores/toast-store'
+import { SceneArchiveDialog } from './scene-archive-dialog'
 import { SortableRow } from './sortable-list'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 
@@ -45,6 +47,7 @@ const treeKey = (row: PresetTreeRow<ScenePreset>): string =>
 /**
  * 씬 프리셋 고르기. 작품 폴더 아래 캐릭터 폴더까지 2단계로 묶고, 검색은 폴더를 가리지 않는다.
  * 폴더는 앱 안 목록만 정리한다 — 디스크의 이미지 저장 폴더는 그대로.
+ * 「보관」한 폴더·프리셋은 이 목록에서 빠지고 아래 「보관함」에서 꺼낸다 (씬·그림은 그대로).
  */
 export function ScenePresetPicker({
   onManage,
@@ -59,7 +62,11 @@ export function ScenePresetPicker({
   const presets = useScenesStore((s) => s.presets)
   const folders = useScenesStore((s) => s.presetFolders)
   const activePresetId = useScenesStore((s) => s.activePresetId)
+  const archivedCount = useScenesStore(
+    (s) => s.sceneArchive.folders.length + s.sceneArchive.presets.length
+  )
   const [open, setOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
   const [query, setQuery] = useState('')
   // 지금 프리셋이 든 폴더는 열 때 접혀 있어도 펼쳐 보여 준다 (저장된 접힘 상태는 그대로)
   const [reveal, setReveal] = useState<number[]>([])
@@ -139,6 +146,15 @@ export function ScenePresetPicker({
     }
     void st.movePresetRow(activeKey, overKey)
   }
+
+  // 보관은 되돌릴 수 있어 묻지 않고 바로 한다 (지우기와 다르다)
+  const archive = (kind: 'folder' | 'preset', id: number, name: string): void =>
+    void useScenesStore
+      .getState()
+      .setArchived(kind, id, true)
+      .then((ok) => {
+        if (ok) toast('「' + name + '」 보관함으로 옮겼어요', 'success')
+      })
 
   const newFolder = (): void =>
     later(async () => {
@@ -252,6 +268,7 @@ export function ScenePresetPicker({
                             await useScenesStore.getState().createPresetFolder(name, row.folder.id)
                         })
                       }
+                      onArchive={() => archive('folder', row.folder.id, row.folder.name)}
                       onRename={() =>
                         later(async () => {
                           const name = await askText('폴더 이름', row.folder.name)
@@ -294,6 +311,7 @@ export function ScenePresetPicker({
                       canDelete={presets.length > 1}
                       onChoose={() => choose(row.item.id)}
                       onBind={() => later(() => onBind(row.item))}
+                      onArchive={() => archive('preset', row.item.id, row.item.name)}
                       onLater={later}
                     />
                   )
@@ -306,6 +324,14 @@ export function ScenePresetPicker({
         <div className="flex items-center gap-0.5">
           <MenuButton onClick={() => later(onManage)}>
             <ListChecks size={14} /> 프리셋 관리
+          </MenuButton>
+          <MenuButton onClick={() => later(() => setArchiveOpen(true))}>
+            <Archive size={14} /> 보관함
+            {archivedCount > 0 && (
+              <span className="text-[11px] font-medium tabular-nums text-faint">
+                {archivedCount}
+              </span>
+            )}
           </MenuButton>
           <span className="flex-1" />
           <MenuButton onClick={newFolder}>
@@ -324,6 +350,8 @@ export function ScenePresetPicker({
           </MenuButton>
         </div>
       </PopoverContent>
+      {/* 보관함 창 (팝오버가 닫혀도 떠 있다) */}
+      {archiveOpen && <SceneArchiveDialog onClose={() => setArchiveOpen(false)} />}
     </Popover>
   )
 }
@@ -363,6 +391,7 @@ function FolderRow({
   onToggle,
   onAdd,
   onAddSub,
+  onArchive,
   onRename,
   onDelete
 }: {
@@ -375,6 +404,7 @@ function FolderRow({
   onToggle: () => void
   onAdd: () => void
   onAddSub: () => void
+  onArchive: () => void
   onRename: () => void
   onDelete: () => void
 }): React.JSX.Element {
@@ -467,6 +497,13 @@ function FolderRow({
         <Pencil size={12} />
       </button>
       <button
+        className={ICON_BTN}
+        onClick={onArchive}
+        title="보관 — 이 폴더를 목록에서 숨기고 보관함에 둬요 (씬·그림은 그대로)"
+      >
+        <Archive size={12} />
+      </button>
+      <button
         className={cn(ICON_BTN, 'hover:text-danger')}
         onClick={onDelete}
         title="폴더 삭제 (프리셋은 남아요)"
@@ -503,6 +540,7 @@ function PresetRow({
   canDelete,
   onChoose,
   onBind,
+  onArchive,
   onLater
 }: {
   preset: ScenePreset
@@ -512,6 +550,7 @@ function PresetRow({
   canDelete: boolean
   onChoose: () => void
   onBind: () => void
+  onArchive: () => void
   onLater: (fn: () => void) => void
 }): React.JSX.Element {
   const [moveOpen, setMoveOpen] = useState(false)
@@ -610,6 +649,15 @@ function PresetRow({
       >
         <Pencil size={12} />
       </button>
+      {canDelete && (
+        <button
+          className={ICON_BTN}
+          onClick={onArchive}
+          title="보관 — 이 프리셋을 목록에서 숨기고 보관함에 둬요 (씬·그림은 그대로)"
+        >
+          <Archive size={12} />
+        </button>
+      )}
       {canDelete && (
         <button
           className={cn(ICON_BTN, 'hover:text-danger')}

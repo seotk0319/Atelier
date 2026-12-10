@@ -18,6 +18,7 @@ interface RequestFromMetadataInput {
   strength: number
   noise?: number
   useCoords?: boolean
+  sourceFilePath?: string
 }
 
 /** NAI PNG Source 청크의 모델 표기 → 생성 모델 id */
@@ -101,7 +102,8 @@ export function requestFromMetadata(input: RequestFromMetadataInput): Generation
       imageBase64: input.imageBase64,
       maskBase64: input.maskBase64,
       strength: input.strength,
-      noise: input.noise ?? 0
+      noise: input.noise ?? 0,
+      ...(input.sourceFilePath ? { sourceFilePath: input.sourceFilePath } : {})
     }
   }
 }

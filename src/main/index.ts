@@ -18,6 +18,10 @@ import type { CharRefType } from '../shared/types'
 import { withFixedSettings } from '../shared/nai-models'
 import { fragmentSource } from './fragments/repo'
 import { saveGeneratedImage } from './images/storage'
+import {
+  applyPostGenerationGradeForSaved,
+  getGradeOriginalPathForFile
+} from './images/color-grade-service'
 import { serveImageFile } from './images/serve'
 import { createPreviewGate } from './nai/preview-gate'
 import { broadcast, registerIpcHandlers } from './ipc'
@@ -153,6 +157,11 @@ app.whenReady().then(async () => {
       const url = new URL(request.url)
       // searchParams.get이 이미 한 번 풀어 준다 — 한 번 더 풀면 폴더 이름의 %가 깨진다 ("100% 완성")
       const filePath = url.searchParams.get('path') ?? ''
+      if (filePath && url.searchParams.get('original') === '1') {
+        const originalPath = getGradeOriginalPathForFile(filePath)
+        if (!originalPath) return new Response(null, { status: 404 })
+        return serveImageFile(originalPath)
+      }
       if (filePath && url.searchParams.get('thumbnail') === '1') {
         const row = getDb()
           .prepare(
@@ -411,6 +420,17 @@ app.whenReady().then(async () => {
             }
           : undefined
       })
+
+      // 먼저 그대로 저장한 뒤 색감 보정(자동 또는 I2I·인페인트 상속). 실패해도 그림과 기록은 남는다.
+      const postGrade = await applyPostGenerationGradeForSaved({
+        imageId: saved.id,
+        filePath: saved.filePath,
+        hasSource: Boolean(source),
+        sourceFilePath: source?.sourceFilePath ?? null
+      })
+      if (postGrade.thumbnail) saved.thumbnail = postGrade.thumbnail
+      saved.gradePercent = postGrade.gradePercent
+      saved.gradeHasOriginal = postGrade.gradeHasOriginal
 
       // 실제 이미지 저장까지 성공한 건만 PC 현지 자정 기준 계정·모델별 장수에 포함한다.
       try {

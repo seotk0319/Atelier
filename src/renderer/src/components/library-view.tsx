@@ -87,6 +87,26 @@ export function LibraryView(): React.JSX.Element {
     itemsRef.current = items
   }, [items])
 
+  useEffect(() => {
+    return window.nais.on(
+      'images:updated',
+      ({ filePath, thumbnail, gradePercent, gradeHasOriginal }) => {
+        setItems((list) =>
+          list.map((item) =>
+            item.filePath === filePath
+              ? {
+                  ...item,
+                  thumbnail,
+                  ...(gradePercent !== undefined ? { gradePercent } : {}),
+                  ...(gradeHasOriginal !== undefined ? { gradeHasOriginal } : {})
+                }
+              : item
+          )
+        )
+      }
+    )
+  }, [])
+
   const requestFilter = useMemo(() => {
     const filter: { date?: string; virtualFolderId?: number; unfiledOnly?: boolean } = {}
     if (selectedDate) filter.date = selectedDate
@@ -805,6 +825,11 @@ function ImageCardSquare({
             alt=""
           />
         )}
+        {item.gradePercent != null && (
+          <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
+            색감 {item.gradePercent}
+          </span>
+        )}
       </button>
     </ImageContextMenu>
   )
@@ -838,7 +863,7 @@ function ImageCardNatural({
         onDragStart={(e) => {
           setImagePathDrag(e, item.filePath, { type: 'image', id: item.id })
         }}
-        className="mb-2 block w-full overflow-hidden rounded-lg border border-line bg-paper transition-all [break-inside:avoid] hover:ring-2 hover:ring-accent/60"
+        className="relative mb-2 block w-full overflow-hidden rounded-lg border border-line bg-paper transition-all [break-inside:avoid] hover:ring-2 hover:ring-accent/60"
         title={`seed ${item.seed ?? '?'} · 레퍼런스/가상 폴더로 드래그 가능`}
         onClick={onOpen}
       >
@@ -851,6 +876,11 @@ function ImageCardNatural({
             draggable={false}
             alt=""
           />
+        )}
+        {item.gradePercent != null && (
+          <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
+            색감 {item.gradePercent}
+          </span>
         )}
       </button>
     </ImageContextMenu>

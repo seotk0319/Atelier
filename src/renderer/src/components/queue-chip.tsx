@@ -15,8 +15,13 @@ const useQueueGroups = create<{ groups: QueueGroup[]; totals: Map<string, number
 
 function recomputeGroups(): void {
   const items = useGenerationStore.getState().queue?.items ?? []
-  const presets = useScenesStore.getState().presets
-  const groups = groupQueue(items, presetIdOfScene, (id) => presets.find((p) => p.id === id)?.name)
+  // 보관한 프리셋도 클로 생성 창구로 뽑힐 수 있다 — 이름은 보관함 것까지 찾는다
+  const { presets, archivedPresets } = useScenesStore.getState()
+  const groups = groupQueue(
+    items,
+    presetIdOfScene,
+    (id) => (presets.find((p) => p.id === id) ?? archivedPresets.find((p) => p.id === id))?.name
+  )
   useQueueGroups.setState((s) => ({ groups, totals: trackTotals(s.totals, groups) }))
 }
 recomputeGroups()
@@ -24,7 +29,12 @@ useGenerationStore.subscribe((s, prev) => {
   if (s.queue !== prev.queue) recomputeGroups()
 })
 useScenesStore.subscribe((s, prev) => {
-  if (s.presets !== prev.presets || s.scenes !== prev.scenes) recomputeGroups()
+  if (
+    s.presets !== prev.presets ||
+    s.archivedPresets !== prev.archivedPresets ||
+    s.scenes !== prev.scenes
+  )
+    recomputeGroups()
 })
 
 const TH =

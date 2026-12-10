@@ -9,6 +9,7 @@ import type {
   InboxWorksResult
 } from './inbox'
 import type { GptAuthStatus, GptJob, GptRequest } from './gpt'
+import type { SceneArchive, SceneArchiveKind } from './scene-archive'
 import type { CoverArchiveItem, CoverProject, CoverProjectSummary } from './cover'
 import type {
   TranslateEngine,
@@ -54,6 +55,8 @@ export interface SourceImage {
   maskBase64?: string
   strength: number
   noise: number
+  /** 원본 그림이 앱 DB의 파일이면 경로를 실어 보낸다 (보정된 그림 상속 기록용, NAI 전송 안 함) */
+  sourceFilePath?: string
 }
 
 /** 레퍼런스 라이브러리 카드 공통 (바이브/캐릭레퍼) */
@@ -293,6 +296,10 @@ export interface HistoryItem {
   createdAt: string
   /** 실제 파일 경로와 무관한 라이브러리 가상 폴더 소속 */
   virtualFolderId: number | null
+  /** 색감 보정 세기(1~100), 미적용이면 null */
+  gradePercent: number | null
+  /** 색감 보정 원본 보관본이 있어 되돌리기·원본 비교가 가능한지 */
+  gradeHasOriginal?: boolean
 }
 
 /** 라이브러리 가상 폴더 — parentId로 중첩하며 실제 이미지 경로는 바꾸지 않는다. */
@@ -470,6 +477,45 @@ export interface SceneImage {
   thumbnail: string
   seed: number | null
   favorite: boolean
+  /** 색감 보정 세기(1~100), 미적용이면 null */
+  gradePercent: number | null
+  /** 색감 보정 원본 보관본이 있어 되돌리기·원본 비교가 가능한지 */
+  gradeHasOriginal?: boolean
+}
+
+/** 색감 보정 대상 한 장 정보 */
+export interface ColorGradeTarget {
+  id: number
+  filePath: string
+  sceneId: number | null
+  favorite: boolean
+  gradePercent: number | null
+  hasOriginal: boolean
+  censored: boolean
+}
+
+/** 색감 보정 일괄 진행 상태 */
+export interface ColorGradeProgress {
+  jobId: string
+  done: number
+  total: number
+  applied: number
+  skippedCensored: number
+  skippedNoOriginal: number
+  skippedBusy: number
+  skippedUnchanged: number
+  failed: number
+}
+
+/** 색감 보정 일괄 결과 */
+export interface ColorGradeBatchResult {
+  applied: number
+  skippedCensored: number
+  skippedNoOriginal: number
+  skippedBusy: number
+  skippedUnchanged: number
+  failed: number
+  canceled: boolean
 }
 
 /** IPC invoke 채널 계약: 채널명 → (요청, 응답) */
@@ -711,6 +757,49 @@ export interface IpcInvokeMap {
     req: void
     res: { canceled: true } | { canceled: false; folderPath: string; filePaths: string[] }
   }
+  /** 색감 보정: 한 장 상태 조회 */
+  'colorGrade:info': {
+    req: { filePath: string }
+    res:
+      | {
+          id: number
+          filePath: string
+          sceneId: number | null
+          gradePercent: number | null
+          hasOriginal: boolean
+          censored: boolean
+        }
+      | { error: string }
+  }
+  /** 색감 보정: 미리보기용 원본 축소 PNG(base64) */
+  'colorGrade:previewSource': {
+    req: { filePath: string; maxSide?: number }
+    res:
+      | {
+          base64: string
+          width: number
+          height: number
+          gradePercent: number | null
+          hasOriginal: boolean
+          censored: boolean
+        }
+      | { error: string }
+  }
+  /** 색감 보정: 선택한 씬들의 일괄 대상 수집 (생성 중인 씬 제외) */
+  'colorGrade:collectScenes': {
+    req: { sceneIds: number[] }
+    res: { all: ColorGradeTarget[]; favorites: ColorGradeTarget[]; busySceneIds: number[] }
+  }
+  /** 색감 보정: 한 장 또는 여러 장 적용·되돌리기(percent=0) */
+  'colorGrade:apply': {
+    req: { filePaths: string[]; percent: number; jobId: string }
+    res: ColorGradeBatchResult
+  }
+  /** 색감 보정: 진행 중인 일괄 작업 중단 */
+  'colorGrade:cancel': {
+    req: { jobId: string }
+    res: void
+  }
   /** 파일 탐색기에서 해당 파일 위치 열기 (파일 선택 상태로) */
   'images:showInFolder': { req: { filePath: string }; res: void }
   /** 다른 이름으로 저장 — 파일 저장 다이얼로그로 복사 */
@@ -777,7 +866,16 @@ export interface IpcInvokeMap {
     req: { filePath?: string; base64?: string }
     res: { tags: ArtistTag[] } | { error: string }
   }
-  'scenePresets:list': { req: void; res: { items: ScenePreset[]; folders: ListFolder[] } }
+  /** items·folders는 보관한 것까지 전부. archive = 보관함 (shared/scene-archive.ts로 가른다) */
+  'scenePresets:list': {
+    req: void
+    res: { items: ScenePreset[]; folders: ListFolder[]; archive: SceneArchive }
+  }
+  /** 폴더·프리셋을 보관하거나 꺼낸다 (씬·그림·기록은 그대로). 목록이 비게 되는 보관은 ok: false */
+  'scenePresets:setArchived': {
+    req: { kind: SceneArchiveKind; id: number; archived: boolean }
+    res: { ok: boolean; message: string }
+  }
   'scenePresets:create': { req: { name: string; folderId?: number | null }; res: { id: number } }
   /** 이름을 바꾸면 씬 그림 폴더도 옮긴다. failed = 옮기지 못한 그림 수 */
   'scenePresets:rename': {
@@ -881,6 +979,7 @@ export interface IpcInvokeMap {
   /** 예약: 전체 씬 예약 수를 delta만큼 증감 (최소 0) */
   'scenes:adjustReserveAll': { req: { presetId: number; delta: number; ids?: number[] }; res: void }
   /** 모든 프리셋의 예약 총합 — 좌측 "씬 생성 n장" 표시용 */
+  /** 보관한 프리셋의 예약은 세지 않는다 */
   'scenes:reservedTotal': { req: void; res: { total: number } }
   /** 편집 모드 일괄 작업 (선택 씬 대상) */
   /** 씬을 옮기면 씬 그림 폴더도 새 프리셋 아래로 옮긴다 */
@@ -1021,7 +1120,15 @@ export interface IpcEventMap {
   /** 전체 히스토리를 다시 읽지 않고 새 이미지 한 장만 추가한다. */
   'images:added': HistoryItem
   /** 기존 이미지 파일이 제자리에서 수정됨 — 캐시 무효화와 썸네일 교체용. */
-  'images:updated': { filePath: string; thumbnail: string; revision: number }
+  'images:updated': {
+    filePath: string
+    thumbnail: string
+    revision: number
+    gradePercent?: number | null
+    gradeHasOriginal?: boolean
+  }
+  /** 색감 보정 일괄 진행 상황 */
+  'colorGrade:progress': ColorGradeProgress
   /** 씬에 새 이미지가 생성됨 (목록/상세 갱신). filePath로 카드 즉시 낙관적 갱신 */
   'scenes:changed': { sceneId: number; filePath: string }
   /** 취소된 예약 생성이 씬 예약으로 돌아감 — 예약 수만 다시 읽는다 */

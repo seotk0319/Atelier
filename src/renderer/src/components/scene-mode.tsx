@@ -1,5 +1,6 @@
 import {
   CalendarX,
+  Contrast,
   Copy,
   FileDown,
   FileUp,
@@ -49,6 +50,7 @@ import { useCharactersStore } from '../stores/characters-store'
 import { useGenerationStore } from '../stores/generation-store'
 import { useScenesStore } from '../stores/scenes-store'
 import { useResolutionsStore } from '../stores/resolutions-store'
+import { openColorGradeBulk } from '../stores/color-grade-store'
 import { askConfirm, askText } from '../stores/dialog-store'
 import { toast } from '../stores/toast-store'
 import { cn } from '../lib/utils'
@@ -930,6 +932,14 @@ function BulkBar(): React.JSX.Element {
 
       <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void bulkExportZip()}>
         <FolderArchive size={13} /> ZIP
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={disabled}
+        onClick={() => openColorGradeBulk([...selection])}
+      >
+        <Contrast size={13} /> 색감 보정
       </Button>
       <Button
         size="sm"

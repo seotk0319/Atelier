@@ -381,6 +381,11 @@ export function SceneDetail({ scene }: { scene: Scene }): React.JSX.Element {
                   >
                     <Trash2 size={13} />
                   </button>
+                  {img.gradePercent != null && (
+                    <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
+                      색감 {img.gradePercent}
+                    </span>
+                  )}
                 </div>
               </ImageContextMenu>
             ))}

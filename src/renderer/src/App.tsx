@@ -13,6 +13,7 @@ import { GptView } from './components/gpt/gpt-view'
 import { CoverView } from './components/cover/cover-view'
 import { InpaintHost } from './components/inpaint-host'
 import { CensorEditor } from './components/censor-editor'
+import { ColorGradeDialog } from './components/color-grade-dialog'
 import { ArtistTagsDialog } from './components/artist-tags-dialog'
 import { MetadataDialog } from './components/metadata-dialog'
 import { TagHelperDialog } from './components/tag-helper-dialog'
@@ -246,6 +247,7 @@ export default function App(): React.JSX.Element {
         <TextPromptHost />
         <InpaintHost />
         <CensorEditor />
+        <ColorGradeDialog />
         <MetadataDialog />
         <ArtistTagsDialog />
         <TagHelperDialog />

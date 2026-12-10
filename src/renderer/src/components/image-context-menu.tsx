@@ -1,6 +1,7 @@
 import {
   BookImage,
   ClipboardCopy,
+  Contrast,
   Copy,
   Download,
   FileText,
@@ -20,6 +21,7 @@ import { openInDirector } from '../stores/director-store'
 import { setI2iSource, useGenerationStore } from '../stores/generation-store'
 import { useMetadataStore } from '../stores/metadata-store'
 import { openCensor } from '../stores/censor-store'
+import { openColorGradeSingle } from '../stores/color-grade-store'
 import { sendToGpt } from '../stores/gpt-store'
 import { sendToCover } from '../stores/cover-store'
 import {
@@ -78,6 +80,9 @@ export function ImageContextMenu({
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => openCensor(filePath)}>
           <Paintbrush size={13} className="text-red-300" /> 검열하기
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => openColorGradeSingle(filePath)}>
+          <Contrast size={13} className="text-accent" /> 색감 보정
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => void sendToGpt(filePath, 'edit')}>

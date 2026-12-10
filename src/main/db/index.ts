@@ -4,6 +4,7 @@ import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { migrateDatabase, snapshotBeforeImport } from './migrate'
 import { migrations } from './migrations'
+import { ensureImageGradesTable } from '../images/color-grade-file'
 import type { RecoveryPaths } from '../backup/recovery'
 
 let db: Database.Database | null = null
@@ -51,6 +52,7 @@ export function initDb(): { version: number; path: string } {
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_images_scene_favorite ON images(scene_id, favorite DESC, id DESC)'
   )
+  ensureImageGradesTable(db)
 
   return { version, path }
 }

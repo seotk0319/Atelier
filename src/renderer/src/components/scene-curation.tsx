@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCopy,
+  Contrast,
   Eraser,
   FileText,
   ImagePlus,
@@ -22,7 +23,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CharRefType, ExtraCharRef, GenerationRequest, SceneImage } from '@shared/types'
 import { isV5Model } from '@shared/nai-models'
-import { imageUrl } from '../lib/constants'
+import { imageUrl, originalImageUrl } from '../lib/constants'
 import { copyFileName } from '../lib/copy-file-name'
 import { requestFromMetadata } from '../lib/metadata-request'
 import { overlayOpen } from '../lib/overlay-open'
@@ -30,6 +31,7 @@ import { cn } from '../lib/utils'
 import { setImagePathDrag } from '../lib/image-drag'
 import { randomSeed, useGenerationStore } from '../stores/generation-store'
 import { openCensor } from '../stores/censor-store'
+import { openColorGradeSingle } from '../stores/color-grade-store'
 import { useMetadataStore } from '../stores/metadata-store'
 import { buildSceneRequest, useScenesStore } from '../stores/scenes-store'
 import { toast } from '../stores/toast-store'
@@ -122,6 +124,8 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
   // 내장 인페인트
   const [inpaintAny, setInpaint] = useState<InpaintTarget | null>(null)
   const [inpaintLoading, setInpaintLoading] = useState(false)
+  // 크게 보기에서 「누르는 동안 원본」을 누르고 있는 파일 경로
+  const [holdingOriginalPath, setHoldingOriginalPath] = useState<string | null>(null)
   // 진행 중 인페인트 작업 (실시간 스트리밍 미리보기)
   // sceneId: 인페인트를 건 씬 — 다른 씬에 진행 화면을 덮거나 그 씬의 보던 위치를 바꾸지 않게
   const [job, setJob] = useState<{ id: string; sceneId: number } | null>(null)
@@ -165,6 +169,7 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
     })
   }
   const current = images[index] ?? null
+  const holdingOriginal = current != null && holdingOriginalPath === current.filePath
   const currentRef = useRef(current)
   currentRef.current = current
 
@@ -201,6 +206,39 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
       void reload(changed, waiting > 0)
     })
   }, [reload])
+
+  // 색감 보정·검열 등 제자리 수정 시 현재 목록의 썸네일·보정 꼬리표를 바로 반영
+  useEffect(() => {
+    return window.nais.on(
+      'images:updated',
+      ({ filePath, thumbnail, gradePercent, gradeHasOriginal }) => {
+        setImages((list) =>
+          list.map((img) =>
+            img.filePath === filePath
+              ? {
+                  ...img,
+                  thumbnail,
+                  ...(gradePercent !== undefined ? { gradePercent } : {}),
+                  ...(gradeHasOriginal !== undefined ? { gradeHasOriginal } : {})
+                }
+              : img
+          )
+        )
+      }
+    )
+  }, [])
+
+  // 누르는 동안 원본 해제 가드
+  useEffect(() => {
+    if (!holdingOriginalPath) return
+    const release = (): void => setHoldingOriginalPath(null)
+    window.addEventListener('pointerup', release)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('blur', release)
+    }
+  }, [holdingOriginalPath])
 
   /** 씬 목록에서 위/아래로 이동 (선별 작업 안에서의 씬 전환) */
   const gotoScene = useCallback((delta: number): void => {
@@ -438,6 +476,7 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
         maskBase64,
         strength,
         noise: 0,
+        sourceFilePath: inpaint.filePath,
         fallbacks: {
           steps: base.steps,
           cfgScale: base.cfgScale,
@@ -456,7 +495,13 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
           seed: randomSeed(),
           width: inpaint.width,
           height: inpaint.height,
-          source: { imageBase64: inpaint.base64, maskBase64, strength, noise: 0 },
+          source: {
+            imageBase64: inpaint.base64,
+            maskBase64,
+            strength,
+            noise: 0,
+            sourceFilePath: inpaint.filePath
+          },
           extraCharRefs,
           sceneId: scene.id
         }
@@ -717,7 +762,11 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                   <ContextMenuTrigger asChild>
                     <div className="relative min-h-0 flex-1">
                       <img
-                        src={imageUrl(current.filePath, imageRevisions[current.filePath])}
+                        src={
+                          holdingOriginal && current.gradeHasOriginal
+                            ? originalImageUrl(current.filePath, imageRevisions[current.filePath])
+                            : imageUrl(current.filePath, imageRevisions[current.filePath])
+                        }
                         className="absolute inset-0 h-full w-full object-contain p-2"
                         draggable={false}
                         alt=""
@@ -736,6 +785,28 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                           </kbd>
                         )}
                       </Button>
+                      {current.gradePercent != null && (
+                        <div className="absolute right-2 top-2 flex items-center gap-1.5">
+                          <span className="inline-flex h-7 items-center rounded-md border border-line bg-surface/95 px-2 text-[12px] font-semibold tabular-nums text-accent shadow">
+                            {holdingOriginal && current.gradeHasOriginal
+                              ? '원본'
+                              : `색감 ${current.gradePercent}`}
+                          </span>
+                          {current.gradeHasOriginal && (
+                            <Button
+                              size="sm"
+                              variant="default"
+                              className="h-7 select-none text-[12px] shadow"
+                              onPointerDown={() => setHoldingOriginalPath(current.filePath)}
+                              onPointerUp={() => setHoldingOriginalPath(null)}
+                              onPointerLeave={() => setHoldingOriginalPath(null)}
+                              onPointerCancel={() => setHoldingOriginalPath(null)}
+                            >
+                              누르는 동안 원본
+                            </Button>
+                          )}
+                        </div>
+                      )}
                       {inpaintLoading && (
                         <div className="absolute inset-0 flex items-center justify-center bg-black/40 text-white">
                           <Loader2 size={26} className="animate-spin" />
@@ -749,6 +820,9 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                     </ContextMenuItem>
                     <ContextMenuItem onSelect={() => openCensor(current.filePath)}>
                       <Paintbrush size={13} className="text-red-300" /> 검열하기
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => openColorGradeSingle(current.filePath)}>
+                      <Contrast size={13} className="text-accent" /> 색감 보정
                     </ContextMenuItem>
                     <ContextMenuItem onSelect={() => void showMeta({ filePath: current.filePath })}>
                       <FileText size={13} className="text-sky-400" /> 메타데이터 확인
@@ -866,6 +940,11 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                           size={11}
                           className="absolute left-1 top-1 fill-amber-400 text-amber-400 drop-shadow"
                         />
+                      )}
+                      {img.gradePercent != null && (
+                        <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
+                          색감 {img.gradePercent}
+                        </span>
                       )}
                     </button>
                   ))}

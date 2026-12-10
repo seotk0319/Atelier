@@ -264,8 +264,11 @@ export function listImages(limit: number, offset: number): { items: HistoryItem[
   const db = getDb()
   const rows = db
     .prepare(
-      `SELECT i.id, i.file_path, b.thumbnail, i.kind, i.seed, i.created_at, i.library_folder_id
-       FROM images i LEFT JOIN image_blobs b ON b.image_id = i.id
+      `SELECT i.id, i.file_path, b.thumbnail, i.kind, i.seed, i.created_at, i.library_folder_id,
+              g.percent AS grade_percent, g.original_path AS grade_original_path
+       FROM images i
+       LEFT JOIN image_blobs b ON b.image_id = i.id
+       LEFT JOIN image_grades g ON g.image_id = i.id
        WHERE i.kind = 'gpt' ORDER BY i.id DESC LIMIT ? OFFSET ?`
     )
     .all(limit, offset) as {
@@ -276,6 +279,8 @@ export function listImages(limit: number, offset: number): { items: HistoryItem[
     seed: number | null
     created_at: string
     library_folder_id: number | null
+    grade_percent: number | null
+    grade_original_path: string | null
   }[]
   const { n } = db.prepare("SELECT COUNT(*) AS n FROM images WHERE kind = 'gpt'").get() as {
     n: number
@@ -288,7 +293,9 @@ export function listImages(limit: number, offset: number): { items: HistoryItem[
       kind: r.kind,
       seed: r.seed,
       createdAt: r.created_at,
-      virtualFolderId: r.library_folder_id
+      virtualFolderId: r.library_folder_id,
+      gradePercent: r.grade_percent ?? null,
+      gradeHasOriginal: r.grade_original_path != null
     })),
     total: n
   }

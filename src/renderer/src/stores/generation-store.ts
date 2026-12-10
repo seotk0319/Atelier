@@ -93,12 +93,24 @@ interface GenerationState {
   refreshHistory: () => Promise<void>
   view: (filePath: string | null) => void
   /** i2i/인페인트 소스 설정·해제 */
-  source: { imageBase64: string; maskBase64?: string; width: number; height: number } | null
+  source: {
+    imageBase64: string
+    maskBase64?: string
+    width: number
+    height: number
+    sourceFilePath?: string
+  } | null
   setSource: (
-    source: { imageBase64: string; maskBase64?: string; width: number; height: number } | null
+    source: {
+      imageBase64: string
+      maskBase64?: string
+      width: number
+      height: number
+      sourceFilePath?: string
+    } | null
   ) => void
   /** 인페인트 마스크 에디터 대상 (전역 — 어디서든 우클릭으로 열 수 있게). null=닫힘 */
-  inpaintTarget: { base64: string; width: number; height: number } | null
+  inpaintTarget: { base64: string; width: number; height: number; sourceFilePath?: string } | null
   startInpaintFromPath: (filePath: string) => Promise<void>
   /** base64 이미지로 바로 인페인트 시작 (디렉터 등 파일 경로가 없는 소스용) */
   startInpaintFromImage: (base64: string, width: number, height: number) => void
@@ -250,7 +262,8 @@ export const useGenerationStore = create<GenerationState>((set, get) => ({
             maskBase64: src.maskBase64,
             // i2i 기본 strength/noise (파라미터 다이얼로그에서 조정 예정)
             strength: request.i2iStrength ?? 0.7,
-            noise: request.i2iNoise ?? 0
+            noise: request.i2iNoise ?? 0,
+            ...(src.sourceFilePath ? { sourceFilePath: src.sourceFilePath } : {})
           }
         : undefined,
       // i2i는 소스 이미지 해상도를 따른다
@@ -326,7 +339,14 @@ export const useGenerationStore = create<GenerationState>((set, get) => ({
       toast(res.error, 'error')
       return
     }
-    set({ inpaintTarget: { base64: res.base64, width: res.width, height: res.height } })
+    set({
+      inpaintTarget: {
+        base64: res.base64,
+        width: res.width,
+        height: res.height,
+        sourceFilePath: filePath
+      }
+    })
   },
   startInpaintFromImage: (base64, width, height) =>
     set({ inpaintTarget: { base64, width, height } }),
@@ -336,7 +356,13 @@ export const useGenerationStore = create<GenerationState>((set, get) => ({
     // 인페인트 기본 strength 1.0 / noise 0 (NAI 웹)
     set({
       request: { ...get().request, i2iStrength: strength ?? 1, i2iNoise: 0 },
-      source: { imageBase64: t.base64, maskBase64, width: t.width, height: t.height },
+      source: {
+        imageBase64: t.base64,
+        maskBase64,
+        width: t.width,
+        height: t.height,
+        sourceFilePath: t.sourceFilePath
+      },
       inpaintTarget: null
     })
   },
@@ -356,7 +382,8 @@ export async function setI2iSource(filePath: string): Promise<void> {
   useGenerationStore.getState().setSource({
     imageBase64: res.base64,
     width: res.width,
-    height: res.height
+    height: res.height,
+    sourceFilePath: filePath
   })
 }
 
@@ -517,15 +544,25 @@ export function bindGenerationEvents(): () => void {
       historyTotal: state.historyTotal + 1
     })
   })
-  const offImageUpdated = window.nais.on('images:updated', ({ filePath, thumbnail, revision }) => {
-    const state = useGenerationStore.getState()
-    useGenerationStore.setState({
-      history: state.history.map((item) =>
-        item.filePath === filePath ? { ...item, thumbnail } : item
-      ),
-      imageRevisions: { ...state.imageRevisions, [filePath]: revision }
-    })
-  })
+  const offImageUpdated = window.nais.on(
+    'images:updated',
+    ({ filePath, thumbnail, revision, gradePercent, gradeHasOriginal }) => {
+      const state = useGenerationStore.getState()
+      useGenerationStore.setState({
+        history: state.history.map((item) =>
+          item.filePath === filePath
+            ? {
+                ...item,
+                thumbnail,
+                ...(gradePercent !== undefined ? { gradePercent } : {}),
+                ...(gradeHasOriginal !== undefined ? { gradeHasOriginal } : {})
+              }
+            : item
+        ),
+        imageRevisions: { ...state.imageRevisions, [filePath]: revision }
+      })
+    }
+  )
   const offAnlas = window.nais.on('anlas:balance', ({ anlas, v5Usage }) => {
     useGenerationStore.setState({
       anlasBalance: anlas,

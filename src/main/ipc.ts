@@ -172,6 +172,12 @@ import {
   exportZip
 } from './scenes/repo'
 import {
+  archivedPresetIds,
+  getSceneArchive,
+  setSceneArchived,
+  visiblePresetCount
+} from './scenes/archive'
+import {
   listPromptPresets,
   managePromptPresets,
   createPromptPreset,
@@ -200,6 +206,14 @@ import {
 } from './refs/repo'
 import { searchTags } from './tags'
 import { imagesRoot, libraryRoot, sceneDir, scenePresetDir, scenesRoot } from './images/storage'
+import { GRADE_ORIGINALS_DIR } from './images/color-grade-file'
+import {
+  applyColorGradeBatch,
+  cancelColorGradeJob,
+  collectTargetsForScenes,
+  getImageGradeInfoForPath,
+  readColorGradePreviewSource
+} from './images/color-grade-service'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { readdir } from 'fs/promises'
 import { basename, extname, join, resolve } from 'path'
@@ -613,12 +627,21 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
     return { ok: (await shell.openPath(dir)) === '', dir }
   })
 
-  handle('scenePresets:list', () => ({ items: listPresets(), folders: listPresetFolders() }))
+  handle('scenePresets:list', () => ({
+    items: listPresets(),
+    folders: listPresetFolders(),
+    archive: getSceneArchive()
+  }))
+  handle('scenePresets:setArchived', ({ kind, id, archived }) =>
+    setSceneArchived(kind === 'folder' ? 'folder' : 'preset', Number(id), archived === true)
+  )
   handle('scenePresets:create', ({ name, folderId }) => ({ id: createPreset(name, folderId) }))
   handle('scenePresets:rename', ({ id, name }) => renamePreset(id, name))
   handle('scenePresets:delete', ({ id }) => {
     // 마지막 프리셋은 지우지 않는다(deletePreset이 그냥 돌아간다) — 그때는 큐도 건드리지 않는다
     if (listPresets().length <= 1) return
+    // 목록에 보이는 마지막 프리셋도 지우지 않는다 (보관한 것만 남으면 고를 프리셋이 없다)
+    if (visiblePresetCount() <= 1 && !archivedPresetIds().includes(id)) return
     // 씬 하나 지울 때처럼 그 프리셋 씬의 대기·생성 중 항목을 취소한다 (주인 없는 그림에 Anlas를 쓰지 않게).
     // cancelScenes는 예약 출처도 잊는다 — 지워진 씬 번호를 다른 씬이 다시 받아도 예약이 붙지 않는다.
     ctx.queue.cancelScenes(
@@ -812,7 +835,7 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
   handle('scenes:adjustReserveAll', ({ presetId, delta, ids }) => {
     adjustReserveAll(presetId, delta, ids)
   })
-  handle('scenes:reservedTotal', () => ({ total: reservedTotal() }))
+  handle('scenes:reservedTotal', () => ({ total: reservedTotal(archivedPresetIds()) }))
   handle('scenes:bulkMove', ({ ids, presetId }) => bulkMove(ids, presetId))
   handle('scenes:bulkDelete', ({ ids }) => {
     ctx.queue.cancelScenes(ids)
@@ -1239,8 +1262,10 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
       }
       for (const entry of entries) {
         const fullPath = join(dir, entry.name)
-        if (entry.isDirectory()) pending.push(fullPath)
-        else if (entry.isFile() && supported.has(extname(entry.name).toLowerCase())) {
+        if (entry.isDirectory()) {
+          if (entry.name === GRADE_ORIGINALS_DIR) continue
+          pending.push(fullPath)
+        } else if (entry.isFile() && supported.has(extname(entry.name).toLowerCase())) {
           filePaths.push(fullPath)
         }
       }
@@ -1249,6 +1274,71 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
     censorFolderFiles.clear()
     for (const filePath of filePaths) censorFolderFiles.add(censorPathKey(filePath))
     return { canceled: false as const, folderPath, filePaths }
+  })
+
+  // ── 색감 보정 ──────────────────────────────────────────
+  const busySceneIdSet = (): Set<number> => {
+    const busy = new Set<number>()
+    for (const item of ctx.queue.status().items) {
+      if (
+        item.request.sceneId != null &&
+        (item.state === 'pending' || item.state === 'generating')
+      ) {
+        busy.add(item.request.sceneId)
+      }
+    }
+    return busy
+  }
+
+  handle('colorGrade:info', ({ filePath }) => {
+    const info = getImageGradeInfoForPath(filePath)
+    if (!info) return { error: '앱에 등록된 이미지 파일이 아닙니다' }
+    return {
+      id: info.id,
+      filePath: info.filePath,
+      sceneId: info.sceneId,
+      gradePercent: info.gradePercent,
+      hasOriginal: info.hasOriginal,
+      censored: info.censored
+    }
+  })
+
+  handle('colorGrade:previewSource', async ({ filePath, maxSide }) => {
+    try {
+      return await readColorGradePreviewSource(filePath, maxSide)
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) }
+    }
+  })
+
+  handle('colorGrade:collectScenes', ({ sceneIds }) =>
+    collectTargetsForScenes(sceneIds, busySceneIdSet())
+  )
+
+  handle('colorGrade:apply', async ({ filePaths, percent, jobId }) =>
+    applyColorGradeBatch({
+      jobId,
+      filePaths,
+      percent,
+      getBusySceneIds: busySceneIdSet,
+      onImageUpdated: (outcome) => {
+        broadcast('images:updated', {
+          filePath: outcome.filePath,
+          thumbnail: outcome.thumbnail,
+          revision: outcome.revision,
+          gradePercent: outcome.gradePercent,
+          gradeHasOriginal: outcome.hasOriginal
+        })
+        if (outcome.sceneId != null) {
+          broadcast('scenes:changed', { sceneId: outcome.sceneId, filePath: outcome.filePath })
+        }
+      },
+      onProgress: (progress) => broadcast('colorGrade:progress', progress)
+    })
+  )
+
+  handle('colorGrade:cancel', ({ jobId }) => {
+    cancelColorGradeJob(jobId)
   })
 
   // 바이브 / 캐릭터 레퍼런스 라이브러리 (공용 저장소, kind로 분기)

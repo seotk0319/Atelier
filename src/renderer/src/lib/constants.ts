@@ -38,6 +38,11 @@ export function imageUrl(filePath: string, revision?: number): string {
   return `nais-image://local/?path=${encodeURIComponent(filePath)}${rev}`
 }
 
+/** 색감 보정된 그림의 보관 원본 URL (보정 전 원본 비교용) */
+export function originalImageUrl(filePath: string, revision?: number): string {
+  return `${imageUrl(filePath, revision)}&original=1`
+}
+
 const thumbnailSession = Date.now().toString(36)
 
 /** Stored 512px preview; originals are still used by detail/curation views. */
