@@ -72,8 +72,9 @@ export function randomSeed(): number {
 }
 
 /**
- * 메인 파라미터(네거티브, 샘플러·스텝 등)를 쓰되, 프롬프트는 고정 칸(작가·품질)만 가져오고 받은 글을 붙인다.
- * 가변·디테일 칸은 아빠가 그때 뽑던 인물이 들어 있어 섞이면 안 된다 (2026-11-25 첫 실측에서 섞임).
+ * 메인 파라미터(네거티브, 샘플러·스텝 등)를 쓰되, 프롬프트는 고정 칸과 디테일 칸을 그대로 두고 받은 글을 가변 칸 자리에 넣는다.
+ * 가변 칸은 아빠가 그때 뽑던 인물이 들어 있어 섞이면 안 된다 (2026-11-25 첫 실측에서 섞임).
+ * 디테일 칸은 아빠의 작가 프롬프트 자리라 버리면 안 된다 (2026-12-05 아빠 「디테일칸도 유지, 가변칸에다가만 넣는다」).
  * 3분할이 꺼져 있으면 칸 경계를 몰라 메인 프롬프트 전체를 앞에 둔다.
  * 사이드바 캐릭터 카드·i2i 소스는 싣지 않는다. 화면에서 켜 둔 레퍼·바이브는 생성 함수가 origin을 보고 뺀다.
  * 건에 charRefs가 있으면 그것만 extraCharRefs로 싣는다.
@@ -101,7 +102,11 @@ export function buildClaudeRequest(
     : undefined
   const promptParts =
     splitEnabled && rest.promptParts
-      ? { base: rest.promptParts.base, additional: '', detail: joinPromptSections(job.prompt, '') }
+      ? {
+          base: rest.promptParts.base,
+          additional: joinPromptSections(job.prompt, ''),
+          detail: rest.promptParts.detail
+        }
       : undefined
   const request: GenerationRequest = {
     ...rest,
