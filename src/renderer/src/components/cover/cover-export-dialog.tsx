@@ -3,7 +3,6 @@ import {
   COVER_CANVASES,
   coverFolderName,
   coverPngName,
-  duplicateTypoNames,
   type CoverCanvas,
   type CoverCanvasId
 } from '@shared/cover'
@@ -81,9 +80,10 @@ export function CoverExportDialog({
   const firstTypo = typoList[0]
   const example =
     project && firstCanvas && firstTypo
-      ? coverFolderName(firstCanvas) + '/' + coverPngName(project.name, 0, firstTypo.name)
+      ? coverFolderName(firstCanvas) +
+        '/' +
+        coverPngName(project.name, 0, firstTypo.name).replace(/\.png$/, '_YYYYMMDD_r001.png')
       : ''
-  const duplicates = project ? duplicateTypoNames(project.typos) : []
 
   const toggleCanvas = (id: CoverCanvasId): void => {
     setCanvases((prev) => {
@@ -138,7 +138,6 @@ export function CoverExportDialog({
             }
             const folder = coverFolderName(canvas)
             const file = coverPngName(current.name, i, typo.name)
-            setCurrentFile(file)
             try {
               const blob = await renderCoverBlob(
                 current,
@@ -153,6 +152,7 @@ export function CoverExportDialog({
                 if (!firstError) firstError = res.error
               } else {
                 saved++
+                setCurrentFile(res.path.split(/[\\/]/).pop() ?? file)
               }
             } catch (err) {
               failed++
@@ -262,7 +262,7 @@ export function CoverExportDialog({
             </div>
             {example && (
               <div className="mt-1.5 truncate text-[11px] text-faint" title={example}>
-                {example}
+                예: {example}
               </div>
             )}
           </div>
@@ -271,12 +271,9 @@ export function CoverExportDialog({
             <CoverOutputFolder />
           </div>
 
-          {duplicates.length > 0 && (
-            <p className="mt-2 text-[11px] text-danger">
-              이름이 같은 타이포가 있어 파일이 덮어써져요
-            </p>
-          )}
-          <p className="mt-2 text-[11px] text-faint">같은 이름의 파일은 덮어써요.</p>
+          <p className="mt-2 text-[11px] text-faint">
+            파일명 뒤에 날짜와 순번을 붙여 이전 표지도 남겨요.
+          </p>
 
           {running && (
             <div className="mt-3">
@@ -302,6 +299,9 @@ export function CoverExportDialog({
               <p className="text-[13px] font-semibold text-ink">
                 {result.saved > 0 ? result.saved + '장 저장했어요' : '저장한 장이 없어요'}
               </p>
+              {currentFile && (
+                <p className="mt-1 break-all text-[11px] text-muted">마지막 저장: {currentFile}</p>
+              )}
               {result.stopped && <p className="mt-1 text-[11px] text-muted">중간에 멈췄어요.</p>}
               {result.failed > 0 && (
                 <p className="mt-1 text-[11px] text-danger">

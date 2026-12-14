@@ -5,6 +5,7 @@ import {
   clampDuration,
   coverFolderName,
   coverWebpName,
+  coverWebpVariants,
   getCoverCanvas,
   type CoverCanvas,
   type CoverCanvasId,
@@ -41,6 +42,7 @@ type WebpProgress = {
 }
 
 type WebpResult = {
+  lastFile: string
   saved: number
   failed: number
   firstError: string | null
@@ -75,7 +77,6 @@ export function CoverWebpDialog({
   const refreshOutputDir = useCoverStore((s) => s.refreshOutputDir)
 
   const [canvasId, setCanvasId] = useState<CoverCanvasId>('1x1')
-  const [typoId, setTypoId] = useState<string | null>(null)
   const [outCanvases, setOutCanvases] = useState<Set<CoverCanvasId>>(new Set())
   const [outTypos, setOutTypos] = useState<Set<string>>(new Set())
   const [quality, setQuality] = useState(DEFAULT_QUALITY)
@@ -93,10 +94,11 @@ export function CoverWebpDialog({
 
   const frames = project?.webp.frames ?? []
   const canvas = getCoverCanvas(canvasId) ?? COVER_CANVASES[0]
-  const currentTypo = project?.typos.find((t) => t.id === typoId) ?? null
   const outCanvasList = COVER_CANVASES.filter((c) => outCanvases.has(c.id))
-  const outTypoList = (project?.typos ?? []).filter((t) => outTypos.has(t.id))
-  const fileCount = outCanvasList.length * outTypoList.length
+  const variants = coverWebpVariants(project?.typos ?? [], outTypos)
+  const currentTypo = variants.find((t) => t?.id === project?.selection.typoId) ?? variants[0]
+  const typoId = currentTypo?.id ?? null
+  const fileCount = outCanvasList.length * variants.length
   const totalMs = frames.reduce((sum, frame) => sum + frame.durationMs, 0)
 
   const reason = !project
@@ -107,11 +109,9 @@ export function CoverWebpDialog({
         ? '프레임을 하나 이상 넣어 주세요'
         : outCanvasList.length === 0
           ? '출력할 캔버스를 골라 주세요'
-          : outTypoList.length === 0
-            ? '타이포를 하나 이상 골라 주세요'
-            : !outputDir
-              ? '저장할 폴더를 골라 주세요'
-              : ''
+          : !outputDir
+            ? '저장할 폴더를 골라 주세요'
+            : ''
 
   const mutateWebp = (fn: (webp: CoverWebpSettings) => void): void => {
     useCoverStore.getState().mutate(
@@ -133,9 +133,7 @@ export function CoverWebpDialog({
     const p = useCoverStore.getState().project
     if (!p) return
     const curCanvas = getCoverCanvas(p.selection.canvasId) ?? COVER_CANVASES[0]
-    const curTypo = p.typos.some((t) => t.id === p.selection.typoId) ? p.selection.typoId : null
     setCanvasId(curCanvas.id)
-    setTypoId(curTypo)
     setOutCanvases(new Set([curCanvas.id]))
     setOutTypos(new Set(p.typos.map((t) => t.id)))
     setQuality(Math.round(p.webp.quality * 100))
@@ -314,8 +312,9 @@ export function CoverWebpDialog({
     setResult(null)
   }
 
-  const toggleTypo = (id: string): void => {
+  const toggleTypo = (id: string | null): void => {
     setOutTypos((prev) => {
+      if (id === null) return new Set<string>()
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -328,13 +327,10 @@ export function CoverWebpDialog({
     if (runningRef.current || reason) return
     const p = useCoverStore.getState().project
     if (!p) return
-    const canvases = COVER_CANVASES.filter((c) => outCanvases.has(c.id))
-    const typos = p.typos.filter((t) => outTypos.has(t.id))
     const frameList: CoverWebpFrame[] = p.webp.frames.map((f) => ({ ...f }))
-    const combos: { canvas: CoverCanvas; typoName: string; typoId: string }[] = []
-    for (const c of canvases) {
-      for (const t of typos) combos.push({ canvas: c, typoName: t.name, typoId: t.id })
-    }
+    const combos = outCanvasList.flatMap((canvas) =>
+      variants.map((t) => ({ canvas, typoName: t?.name ?? null, typoId: t?.id ?? null }))
+    )
     if (!combos.length || !frameList.length) return
 
     const totalFrames = frameList.length
@@ -352,6 +348,7 @@ export function CoverWebpDialog({
       file: ''
     })
 
+    let lastFile = ''
     let saved = 0
     let failed = 0
     let firstError: string | null = null
@@ -412,6 +409,7 @@ export function CoverWebpDialog({
             if (!firstError) firstError = res.error
           } else {
             saved++
+            lastFile = res.path.split(/[\\/]/).pop() ?? file
           }
         } catch (err) {
           failed++
@@ -430,7 +428,7 @@ export function CoverWebpDialog({
     } finally {
       runningRef.current = false
       setRunning(false)
-      setResult({ saved, failed, firstError, stopped })
+      setResult({ lastFile, saved, failed, firstError, stopped })
     }
   }
 
@@ -696,19 +694,19 @@ export function CoverWebpDialog({
               </section>
 
               <section>
-                <div className="mb-1.5 text-[12px] font-semibold text-muted">타이포</div>
+                <div className="mb-1.5 text-[12px] font-semibold text-muted">타이포 (선택)</div>
                 {project && project.typos.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5">
-                    {project.typos.map((typo) => {
-                      const on = outTypos.has(typo.id)
+                    {[null, ...project.typos].map((typo) => {
+                      const on = typo ? outTypos.has(typo.id) : !currentTypo
                       return (
                         <button
-                          key={typo.id}
+                          key={typo?.id ?? 'none'}
                           type="button"
                           aria-pressed={on}
                           disabled={running}
-                          onClick={() => toggleTypo(typo.id)}
-                          title={typo.name}
+                          onClick={() => toggleTypo(typo?.id ?? null)}
+                          title={typo?.name ?? '타이포 없이'}
                           className={cn(
                             'h-7 max-w-full truncate rounded-md border px-2.5 text-[12px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50',
                             on
@@ -716,13 +714,13 @@ export function CoverWebpDialog({
                               : 'border-line bg-surface-2 text-muted hover:text-ink'
                           )}
                         >
-                          {typo.name || '(이름 없음)'}
+                          {typo ? typo.name || '(이름 없음)' : '타이포 없이'}
                         </button>
                       )
                     })}
                   </div>
                 ) : (
-                  <p className="text-[12px] text-faint">타이포 없음</p>
+                  <p className="text-[12px] text-faint">타이포 없이 만들어요.</p>
                 )}
               </section>
 
@@ -732,11 +730,15 @@ export function CoverWebpDialog({
                     만들 파일 {fileCount}개
                   </span>
                   <span className="text-[11px] text-faint">
-                    캔버스 {outCanvasList.length} × 타이포 {outTypoList.length}
+                    캔버스 {outCanvasList.length}
+                    {currentTypo ? ` × 타이포 ${variants.length}` : ' · 타이포 없이'}
                   </span>
                 </div>
                 <div className={cn('mt-2', running && 'pointer-events-none opacity-50')}>
                   <CoverOutputFolder />
+                  <p className="mt-2 text-[11px] text-faint">
+                    날짜와 순번을 붙여 이전 표지도 남겨요.
+                  </p>
                 </div>
                 {reason && !running && !result && (
                   <p className="mt-2 text-[11px] text-danger">{reason}</p>
@@ -779,6 +781,11 @@ export function CoverWebpDialog({
                       ? 'WEBP ' + result.saved + '개 저장했어요'
                       : '저장한 파일이 없어요'}
                   </p>
+                  {result.lastFile && (
+                    <p className="mt-1 break-all text-[11px] text-muted">
+                      마지막 저장: {result.lastFile}
+                    </p>
+                  )}
                   {result.stopped && (
                     <p className="mt-0.5 text-[11px] text-muted">중간에 멈췄어요.</p>
                   )}

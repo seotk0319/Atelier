@@ -4,6 +4,7 @@ import {
   coverPngName,
   coverRect,
   coverWebpName,
+  coverWebpVariants,
   duplicateTypoNames,
   getPlacement,
   getCoverCanvas,
@@ -133,6 +134,17 @@ describe('output names', () => {
     expect(coverPngName('작품', 9, 'ko')).toBe('작품_10_ko.png')
     expect(coverPngName('작품', 99, 'ko')).toBe('작품_100_ko.png')
     expect(coverWebpName('작품', 'en')).toBe('작품_en.webp')
+  })
+
+  it('타이포가 없거나 모두 해제하면 캔버스마다 이름에 타이포가 없는 WEBP 한 개를 만든다', () => {
+    expect(coverWebpVariants([], new Set())).toEqual([null])
+    expect(coverWebpVariants([item()], new Set())).toEqual([null])
+    expect(coverWebpName('작품', null)).toBe('작품.webp')
+  })
+
+  it('선택한 타이포가 있을 때는 고른 것만 원래 순서로 만든다', () => {
+    const typos = ['ko', 'en', 'ja'].map((id) => item({ id }))
+    expect(coverWebpVariants(typos, new Set(['ja', 'ko']))).toEqual([typos[0], typos[2]])
   })
 
   it('finds typo names that collide after cleaning (case-insensitive)', () => {

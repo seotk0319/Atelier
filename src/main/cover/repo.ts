@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, shell } from 'electron'
 import { randomUUID } from 'crypto'
-import { promises as fsp } from 'fs'
+import { constants, promises as fsp } from 'fs'
 import { basename, extname, join, resolve, sep } from 'path'
 import {
   cleanCoverName,
@@ -243,7 +243,57 @@ function safeSegment(s: unknown): string {
   return s
 }
 
-/** 사용자가 고른 출력 폴더(설정에 저장된 것) 아래 folder/file 에만 쓴다 */
+/** 완성된 임시 파일만 공개한다. rename과 달리 다른 저장이 먼저 만든 파일을 교체하지 않는다. */
+async function publishCover(tmp: string, target: string): Promise<void> {
+  try {
+    await fsp.link(tmp, target)
+  } catch (err) {
+    // exFAT·일부 네트워크 드라이브는 하드 링크를 지원하지 않는다.
+    const code = (err as NodeJS.ErrnoException).code
+    if (!['ENOTSUP', 'ENOSYS', 'EPERM', 'EINVAL', 'EXDEV'].includes(code ?? '')) throw err
+    await fsp.copyFile(tmp, target, constants.COPYFILE_EXCL)
+  }
+}
+
+/** 같은 폴더·기본 이름·확장자별로 현지 날짜의 마지막 번호 다음부터 쓴다. */
+async function writeCoverRevision(dir: string, file: string, bytes: Uint8Array): Promise<string> {
+  const now = new Date()
+  const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join('')
+  const ext = extname(file)
+  const prefix = `${basename(file, ext)}_${day}_r`
+  const key = prefix.toLowerCase()
+  let revision = 1
+  for (const entry of await fsp.readdir(dir)) {
+    const name = entry.toLowerCase()
+    if (!name.startsWith(key) || !name.endsWith(ext.toLowerCase())) continue
+    const digits = name.slice(key.length, -ext.length)
+    if (/^\d{3,}$/.test(digits) && Number.isSafeInteger(Number(digits))) {
+      revision = Math.max(revision, Number(digits) + 1)
+    }
+  }
+
+  const tmp = join(dir, `.${randomUUID()}.tmp`)
+  try {
+    await fsp.writeFile(tmp, bytes, { flag: 'wx' })
+    while (Number.isSafeInteger(revision)) {
+      const target = join(dir, prefix + String(revision).padStart(3, '0') + ext)
+      try {
+        await publishCover(tmp, target)
+        return target
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+        revision++
+      }
+    }
+    throw new Error('표지 저장 번호 범위를 넘었어요')
+  } finally {
+    await fsp.rm(tmp, { force: true }).catch(() => {})
+  }
+}
+
+/** 사용자가 고른 출력 폴더 아래에만 새 리비전을 만든다. 편집 중인 작품의 자동 저장과 분리한다. */
 export async function writeCoverOutput(req: {
   folder: string
   file: string
@@ -256,11 +306,10 @@ export async function writeCoverOutput(req: {
   if (!/\.(png|webp)$/i.test(file)) throw new Error('png·webp 만 저장할 수 있어요')
   if (!(req.bytes instanceof Uint8Array) || req.bytes.byteLength === 0) throw new Error('빈 파일')
   const base = resolve(dir)
-  const target = resolve(base, folder, file)
-  if (!target.startsWith(base + sep)) throw new Error('저장 폴더 밖에는 쓸 수 없어요')
-  await fsp.mkdir(resolve(base, folder), { recursive: true })
-  await atomicWrite(target, req.bytes)
-  return { path: target }
+  const output = resolve(base, folder)
+  if (!output.startsWith(base + sep)) throw new Error('저장 폴더 밖에는 쓸 수 없어요')
+  await fsp.mkdir(output, { recursive: true })
+  return { path: await writeCoverRevision(output, file, req.bytes) }
 }
 
 export async function openCoverOutput(folder?: string): Promise<boolean> {

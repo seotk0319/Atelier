@@ -411,7 +411,10 @@ function ItemRow({
             </span>
           )}
           {duplicate && (
-            <span title="출력 파일 이름이 겹쳐요" className="shrink-0 text-danger">
+            <span
+              title="같은 이름의 타이포는 순번을 나눠 저장해요"
+              className="shrink-0 text-danger"
+            >
               <AlertTriangle size={12} />
             </span>
           )}

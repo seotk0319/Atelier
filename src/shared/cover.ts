@@ -531,11 +531,21 @@ export function coverPngName(projectName: string, bgIndex: number, typoName: str
   )
 }
 
-export function coverWebpName(projectName: string, typoName: string): string {
-  return cleanCoverName(projectName) + '_' + cleanCoverName(typoName) + '.webp'
+/** 타이포가 없거나 모두 해제하면 캔버스마다 타이포 없는 한 벌을 만든다. */
+export function coverWebpVariants(
+  typos: CoverItem[],
+  selected: ReadonlySet<string>
+): (CoverItem | null)[] {
+  const chosen = typos.filter((t) => selected.has(t.id))
+  return chosen.length ? chosen : [null]
 }
 
-/** 정리 후 같은 파일 이름이 되는 타이포 이름들 (덮어쓰기 경고용) */
+export function coverWebpName(projectName: string, typoName: string | null): string {
+  const suffix = typoName === null ? '' : '_' + cleanCoverName(typoName)
+  return cleanCoverName(projectName) + suffix + '.webp'
+}
+
+/** 정리 후 같은 파일 이름이 되는 타이포 이름들 (재료 목록에서 이름 중복 표시용) */
 export function duplicateTypoNames(typos: CoverItem[]): string[] {
   const seen = new Map<string, number>()
   for (const t of typos) {

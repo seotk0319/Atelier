@@ -1095,7 +1095,7 @@ export interface IpcInvokeMap {
   /** 기억해 둔 출력 폴더 */
   'cover:outputDir': { req: undefined; res: { dir: string | null } }
   'cover:pickOutputDir': { req: undefined; res: { dir: string | null } }
-  /** 출력 폴더/<folder>/<file> 에 PNG·WEBP 저장 (folder·file 은 cleanCoverName 결과만) */
+  /** PNG·WEBP 기본 이름을 받아 날짜와 순번을 붙이고 실제 저장 경로를 돌려준다. */
   'cover:writeOutput': {
     req: { folder: string; file: string; bytes: Uint8Array }
     res: { path: string } | { error: string }
