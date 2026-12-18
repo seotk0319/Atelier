@@ -160,13 +160,45 @@ function toneCurve(
   return pchip(xs, ys)
 }
 
+// 가로와 세로로 세 번씩 이동 평균. 가장자리 화소를 연장한다.
+function blur(a: Float32Array, tmp: Float32Array, w: number, h: number, sigma: number): void {
+  const r = Math.floor((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2)
+  const n = Math.round((3 * (r + 1) * (r + 2) - 3 * sigma * sigma) / (2 * r + 2))
+  for (let k = 0; k < 3; k++) {
+    const d = r + (k >= n ? 1 : 0),
+      scale = 1 / (2 * d + 1)
+    for (let i = 0; i < a.length; i += w) {
+      let sum = a[i] * d
+      for (let x = 0; x <= d; x++) sum += a[i + Math.min(w - 1, x)]
+      for (let x = 0; x < w; x++) {
+        tmp[i + x] = sum * scale
+        sum += a[i + Math.min(w - 1, x + d + 1)] - a[i + Math.max(0, x - d)]
+      }
+    }
+    const sums = new Float64Array(w)
+    for (let y = -d; y <= d; y++) {
+      const row = Math.max(0, Math.min(h - 1, y)) * w
+      for (let x = 0; x < w; x++) sums[x] += tmp[row + x]
+    }
+    for (let y = 0; y < h; y++) {
+      const add = Math.min(h - 1, y + d + 1) * w,
+        sub = Math.max(0, y - d) * w
+      for (let x = 0; x < w; x++) {
+        a[y * w + x] = sums[x] * scale
+        sums[x] += tmp[add + x] - tmp[sub + x]
+      }
+    }
+  }
+}
+
 /** 색감 맞추기 — 프리셋 기준값과 피부 단계 적용. 세기 0은 원본 바이트를 그대로 복사한다. */
 export function colorMatch(
   data: Pixels,
   channels: 3 | 4,
   percent: number,
   stats: ColorMatchStats | null,
-  step: MatchStep
+  step: MatchStep,
+  { width: w, height: h }: { width: number; height: number }
 ): Uint8Array {
   const out = new Uint8Array(data)
   const s = clamp(percent / 100, 0, 1)
@@ -191,35 +223,80 @@ export function colorMatch(
   const shiftA = k * da,
     shiftB = k * db
   const delta = T[3] - Math.log(Math.max(stats.c90, 1))
-  const chromaGain = Math.exp(
+  const rawGain = Math.exp(
     q *
       (step.strong ? 1 : 0.4) *
       clamp(step.strong ? delta : band(delta, S[3]), Math.log(0.9), Math.log(1.12))
   )
-  const lab = new Float64Array(3)
-  for (let i = 0; i < data.length; i += channels) {
-    readLab(data, i, lab)
-    // 중성색은 무채색으로 옮기되 원본 채도 24 이상에서는 색상각을 보호한다.
-    const originalC = Math.sqrt(lab[1] * lab[1] + lab[2] * lab[2])
-    const weight = Math.min(1.25, (lab[0] + 16) / 96) * (1 - smooth((originalC - 8) / 16))
-    const a = lab[1] + shiftA * weight,
-      b = lab[2] + shiftB * weight,
-      c = Math.sqrt(a * a + b * b)
-    const l = tone(lab[0]),
-      hueMask = box((Math.atan2(b, a) * 180) / Math.PI, 20, 70, 8)
-    const skin = hueMask * box(c, 10, 45, 5) * box(l, 45, 90, 5)
+  const {
+    skinLift = step.skinWhite * 2.5,
+    skinHue = [20, 65],
+    skinChroma = [6, 22, 38],
+    skinL = [45, 95],
+    blur: radius = 0.006,
+    minChromaGain = 1
+  } = step.tune ?? {}
+  const chromaGain = step.strong ? Math.max(minChromaGain, rawGain) : rawGain
+  const n = w * h,
+    sigma = Math.max(2, radius * Math.max(w, h))
+  if (!(
+    w > 0 &&
+    h > 0 &&
+    Number.isInteger(w) &&
+    Number.isInteger(h) &&
+    data.length === n * channels
+  ))
+    throw new Error('색감 처리 크기 불일치')
+  const cast = new Float32Array(n),
+    mask = new Float32Array(n),
+    tmp = new Float32Array(n)
+  const light = new Float32Array(n),
+    axisA = new Float32Array(n),
+    axisB = new Float32Array(n),
+    lab = new Float64Array(3)
+  for (let i = 0; i < n; i++) {
+    readLab(data, i * channels, lab)
+    const c = Math.sqrt(lab[1] ** 2 + lab[2] ** 2)
+    cast[i] = Math.min(1.25, (lab[0] + 16) / 96) * (1 - smooth((c - 8) / 16))
+    light[i] = tone(lab[0])
+    axisA[i] = lab[1]
+    axisB[i] = lab[2]
+  }
+  blur(cast, tmp, w, h, sigma)
+  const [lo, hi, end] = skinChroma
+  for (let i = 0; i < n; i++) {
+    const a = axisA[i] + shiftA * cast[i],
+      b = axisB[i] + shiftB * cast[i]
+    const c = Math.sqrt(a * a + b * b),
+      hue = (Math.atan2(b, a) * 180) / Math.PI
+    // 기존 피부 채도 보호와 명도 마스크는 범위가 다르다.
+    const skin = box(hue, 20, 70, 8) * box(c, 10, 45, 5) * box(light[i], 45, 90, 5)
     const gain =
       1 + (chromaGain - 1) * (1 - 0.5 * skin) * (chromaGain > 1 ? 1 - smooth((c - 60) / 30) : 1)
-    // 채도 조절 뒤 피부색 영역을 다시 구해 명도를 최대 5 올리고 채도를 최대 20% 줄인다.
-    const mask = s * step.skinWhite * hueMask * box(c * gain, 10, 45, 5) * box(l, 45, 92, 5)
-    const g = gain * (1 - 0.1 * mask)
-    const fy = (l + 2.5 * mask + 16) / 116,
-      X = 0.95047 * inverse(fy + (a * g) / 500),
+    const adjusted = c * gain
+    mask[i] =
+      box(hue, skinHue[0], skinHue[1], 15) *
+      smooth((adjusted - lo + 5) / 5) *
+      (1 - smooth((adjusted - hi) / (end - hi))) *
+      box(light[i], skinL[0], skinL[1], 10)
+    axisA[i] = a * gain
+    axisB[i] = b * gain
+    // 색조 이동이 끝난 배열을 저채도 가중치에 재사용한다.
+    cast[i] = 1 - smooth((adjusted - 10) / 12)
+  }
+  blur(mask, tmp, w, h, sigma)
+  for (let i = 0; i < n; i++) {
+    const m = s * mask[i],
+      // 피부 밝히기를 끈 프리셋(skinLift 0)은 옅은 피부의 채도도 건드리지 않는다.
+      g = skinLift > 0 ? 1 - 0.05 * m * cast[i] : 1
+    const fy = (light[i] + skinLift * m + 16) / 116,
+      X = 0.95047 * inverse(fy + (axisA[i] * g) / 500),
       Y = inverse(fy),
-      Z = 1.08883 * inverse(fy - (b * g) / 200)
-    out[i] = encode(3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z)
-    out[i + 1] = encode(-0.969266 * X + 1.8760108 * Y + 0.041556 * Z)
-    out[i + 2] = encode(0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z)
+      Z = 1.08883 * inverse(fy - (axisB[i] * g) / 200)
+    const j = i * channels
+    out[j] = encode(3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z)
+    out[j + 1] = encode(-0.969266 * X + 1.8760108 * Y + 0.041556 * Z)
+    out[j + 2] = encode(0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z)
   }
   return out
 }

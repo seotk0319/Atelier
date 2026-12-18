@@ -237,7 +237,7 @@ export async function gradeImageBuffer(
   const stats = preset.steps.some((step) => step.type === 'match')
     ? await sampleMatchStats(rawPixels, info.width, info.height, channels)
     : null
-  const graded = applyColorSteps(rawPixels, channels, preset, pct, stats)
+  const graded = applyColorSteps(rawPixels, channels, preset, pct, stats, info)
   const image = sharp(Buffer.from(graded.buffer, graded.byteOffset, graded.byteLength), {
     raw: { width: info.width, height: info.height, channels }
   })

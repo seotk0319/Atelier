@@ -1,10 +1,19 @@
 import { colorGrade } from './color-grade'
 import { colorMatch, type ColorMatchStats } from './color-match'
+interface MatchTune {
+  skinLift?: number
+  skinHue?: [number, number]
+  skinChroma?: [number, number, number]
+  skinL?: [number, number]
+  blur?: number
+  minChromaGain?: number
+}
 export interface MatchStep {
   type: 'match'
   target: { T: number[]; S: number[] }
   skinWhite: 0 | 1 | 2
   strong: boolean
+  tune?: MatchTune
 }
 export interface ColorPreset {
   schema: 'atelier-color-preset/v1'
@@ -31,6 +40,39 @@ function fields(value: unknown, keys: string[]): asserts value is Record<string,
   check(value && typeof value === 'object' && !Array.isArray(value))
   check(Object.keys(value).length === keys.length && keys.every((k) => Object.hasOwn(value, k)))
 }
+// 항목별 최솟값, 최댓값, 숫자 개수
+const ranges: Record<keyof MatchTune, [number, number, number]> = {
+  skinLift: [0, 10, 1],
+  skinHue: [-180, 180, 2],
+  skinChroma: [0, 150, 3],
+  skinL: [0, 100, 2],
+  blur: [0.001, 0.03, 1],
+  minChromaGain: [0.9, 1.12, 1]
+}
+function validateTune(value: unknown): void {
+  check(value && typeof value === 'object' && !Array.isArray(value))
+  for (const [key, raw] of Object.entries(value)) {
+    if (!Object.hasOwn(ranges, key)) throw new Error('알 수 없는 색감 tune 항목: ' + key)
+    const [min, max, count] = ranges[key as keyof MatchTune]
+    const values = count === 1 ? [raw] : raw
+    if (
+      !Array.isArray(values) ||
+      values.length !== count ||
+      !values.every(
+        (v, i) => Number.isFinite(v) && v >= min && v <= max && (!i || v > values[i - 1])
+      )
+    ) {
+      throw new Error(
+        key +
+          ' 허용 범위 ' +
+          min +
+          '~' +
+          max +
+          (count === 1 ? ' (유한한 숫자)' : ' (유한한 숫자 ' + count + '개, 중복 없이 오름차순)')
+      )
+    }
+  }
+}
 export function parsePreset(json: string): ColorPreset {
   let p: unknown
   try {
@@ -49,7 +91,12 @@ export function parsePreset(json: string): ColorPreset {
   for (const step of p.steps) {
     if (step?.type === 'grade') fields(step, ['type'])
     else {
-      fields(step, ['type', 'target', 'skinWhite', 'strong'])
+      const keys = ['type', 'target', 'skinWhite', 'strong']
+      if (step && Object.hasOwn(step, 'tune')) {
+        keys.push('tune')
+        validateTune(step.tune)
+      }
+      fields(step, keys)
       check(
         step.type === 'match' &&
           typeof step.strong === 'boolean' &&
@@ -83,6 +130,7 @@ export function applyColorSteps(
   preset: ColorPreset,
   percent: number,
   stats: ColorMatchStats | null,
+  size: { width: number; height: number },
   firstP1?: number
 ): Uint8Array {
   let pixels = data
@@ -90,7 +138,7 @@ export function applyColorSteps(
     pixels =
       step.type === 'grade'
         ? colorGrade(pixels, channels, percent, i === 0 ? firstP1 : undefined)
-        : colorMatch(pixels, channels, percent, stats, step)
+        : colorMatch(pixels, channels, percent, stats, step, size)
   }
   return pixels
 }

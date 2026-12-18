@@ -18,7 +18,10 @@ export function presetHash(preset: ColorPreset): string {
         )
       : v
   )
-  return createHash('sha256').update(json).digest('hex')
+  // 맞추기가 없는 프리셋은 기존 해시를 그대로 유지한다.
+  const hash = createHash('sha256')
+  if (preset.steps.some((step) => step.type === 'match')) hash.update('atelier-match/v5\n')
+  return hash.update(json).digest('hex')
 }
 
 export class ColorPresets {

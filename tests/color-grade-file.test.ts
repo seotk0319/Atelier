@@ -323,14 +323,16 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
     expect(preview.matchStats).not.toEqual(measureColorMatch(small, 4))
     for (const percent of [30, 100]) {
       expect(
-        Buffer.from(applyColorSteps(small, 4, custom, percent, preview.matchStats)).equals(
-          colorMatch(small, 4, percent, stats, fixtureStep)
+        Buffer.from(applyColorSteps(small, 4, custom, percent, preview.matchStats, preview)).equals(
+          colorMatch(small, 4, percent, stats, fixtureStep, preview)
         )
       ).toBe(true)
     }
     const result = await gradeImageBuffer(png, '.png', { percent: 100, preset: custom })
     expect(
-      (await sharp(result).raw().toBuffer()).equals(colorMatch(rgb, 3, 100, stats, fixtureStep))
+      (await sharp(result).raw().toBuffer()).equals(
+        colorMatch(rgb, 3, 100, stats, fixtureStep, { width, height })
+      )
     ).toBe(true)
   })
 
@@ -370,7 +372,10 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
         expected =
           step.type === 'grade'
             ? colorGrade(expected, 4, percent)
-            : colorMatch(expected, 4, percent, measureColorMatch(expected, 4), fixtureStep)
+            : colorMatch(expected, 4, percent, measureColorMatch(expected, 4), fixtureStep, {
+                width: W,
+                height: H
+              })
       expect((await sharp(result).raw().toBuffer()).equals(expected)).toBe(true)
       expect(extractPngTextChunks(result)).toEqual(extractPngTextChunks(png))
       if (!percent) expect(result).toEqual(png)
@@ -392,6 +397,21 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
         reason: 'unchanged'
       })
     }
+  })
+  it('0.5.0 맞추기 해시이면 같은 세기도 원본에서 다시 처리한다', async () => {
+    const { png } = await makeSyntheticPngWithMetadata()
+    const filePath = join(imagesDir, 'old-hash.png')
+    const id = insertImageRow({ filePath, bytes: png })
+    await gradeImageFile(shim(), env(), filePath, 100, custom)
+    raw
+      .prepare('UPDATE image_grades SET preset_hash=? WHERE image_id=?')
+      .run('83d82d7fe6a86fcc1dfe7d113feae70d8b903fca24462eddbc491f2f0c0780b0', id)
+    expect(await gradeImageFile(shim(), env(), filePath, 100, custom)).toMatchObject({
+      status: 'applied'
+    })
+    expect(await gradeImageFile(shim(), env(), filePath, 100, custom)).toMatchObject({
+      reason: 'unchanged'
+    })
   })
   it.each([0, 60])(
     '기존 맞추기 %i 기록은 재적용하고 기본은 같은 세기에서 건너뛴다',

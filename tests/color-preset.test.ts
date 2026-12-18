@@ -15,6 +15,46 @@ const preset = {
 }
 const json = JSON.stringify(preset)
 describe('색감 프리셋', () => {
+  it('기본 해시는 0.5.0과 같다', () => {
+    expect(presetHash(basicPreset)).toBe(
+      '3b579335f6a924a0df328d0173a8fa44aa0072e6a2dfa97e4a5ea2a610430e50'
+    )
+  })
+  const tuned = (tune: unknown): string =>
+    JSON.stringify({ ...preset, steps: [{ ...fixtureStep, tune }] })
+  it('선택한 미세 조정만 읽는다', () => {
+    for (const tune of [
+      {},
+      { blur: 0.002 },
+      {
+        skinLift: 3,
+        skinHue: [15, 75],
+        skinChroma: [5, 20, 35],
+        skinL: [40, 90],
+        blur: 0.01,
+        minChromaGain: 0.95
+      }
+    ]) {
+      expect(parsePreset(tuned(tune)).steps[0]).toEqual({ ...fixtureStep, tune })
+    }
+  })
+  it.each([
+    null,
+    [],
+    { extra: 1 },
+    { skinLift: 11 },
+    { skinHue: [-181, 0] },
+    { skinL: [95, 45] },
+    { skinChroma: [1, 2, 2] },
+    { skinChroma: [1, 2] },
+    { skinL: [0, 101] },
+    { blur: 0 },
+    { minChromaGain: 1.2 },
+    { skinLift: null }
+  ])('조정 오류 거부 %#', (bad) => {
+    expect(() => parsePreset(tuned(bad))).toThrow()
+  })
+
   it.each(['con', 'prn', 'aux', 'nul', 'COM1', 'com9', 'Lpt1', 'lpt9'])(
     '윈도 예약 이름 거부 %s',
     (id) => {

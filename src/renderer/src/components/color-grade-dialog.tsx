@@ -259,6 +259,7 @@ function ColorGradeDialogBody({
               preset,
               percent,
               matchStats,
+              imageData,
               p1
             )
             preview = new ImageData(
