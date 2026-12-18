@@ -886,6 +886,11 @@ export interface IpcInvokeMap {
     req: { kind: SceneArchiveKind; id: number; archived: boolean }
     res: { ok: boolean; message: string }
   }
+  /** 프리셋 관리 창의 선택 보관. 목록이 비게 되면 아무것도 바꾸지 않고 ok: false */
+  'scenePresets:archiveMany': {
+    req: { ids: number[] }
+    res: { ok: boolean; message: string; count: number }
+  }
   'scenePresets:create': { req: { name: string; folderId?: number | null }; res: { id: number } }
   /** 이름을 바꾸면 씬 그림 폴더도 옮긴다. failed = 옮기지 못한 그림 수 */
   'scenePresets:rename': {

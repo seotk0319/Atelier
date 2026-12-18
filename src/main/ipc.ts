@@ -172,6 +172,7 @@ import {
   exportZip
 } from './scenes/repo'
 import {
+  archiveScenePresets,
   archivedPresetIds,
   getSceneArchive,
   setSceneArchived,
@@ -635,6 +636,9 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
   }))
   handle('scenePresets:setArchived', ({ kind, id, archived }) =>
     setSceneArchived(kind === 'folder' ? 'folder' : 'preset', Number(id), archived === true)
+  )
+  handle('scenePresets:archiveMany', ({ ids }) =>
+    archiveScenePresets(Array.isArray(ids) ? ids : [])
   )
   handle('scenePresets:create', ({ name, folderId }) => ({ id: createPreset(name, folderId) }))
   handle('scenePresets:rename', ({ id, name }) => renamePreset(id, name))

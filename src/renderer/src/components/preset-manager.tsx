@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Copy, ListChecks, Trash2 } from 'lucide-react'
+import { Archive, Copy, ListChecks, Trash2 } from 'lucide-react'
 import {
   usePromptPresetsStore,
   normalizePresetParts,
@@ -9,6 +9,7 @@ import {
 } from '../stores/prompt-presets-store'
 import { useGenerationStore } from '../stores/generation-store'
 import { useScenesStore } from '../stores/scenes-store'
+import { toast } from '../stores/toast-store'
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
 import { Button } from './ui/button'
 
@@ -34,6 +35,30 @@ export function PresetManager({
   const visible = presets.filter((p) => p.name.toLowerCase().includes(query.toLowerCase()))
   const ids = presets.filter((p) => selected.has(p.id)).map((p) => p.id)
   const allVisible = visible.length > 0 && visible.every((p) => selected.has(p.id))
+
+  // 씬 프리셋만: 고른 프리셋을 보관함으로 옮긴다 (씬·그림은 그대로, 보관함에서 꺼낼 수 있다)
+  const archive = async (): Promise<void> => {
+    if (locked.current || !ids.length) return
+    locked.current = true
+    setBusy(true)
+    setError('')
+    setConfirmDelete(false)
+    try {
+      const result = await window.nais.invoke('scenePresets:archiveMany', { ids })
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
+      await useScenesStore.getState().loadPresets()
+      setSelected(new Set())
+      toast(`프리셋 ${result.count}개를 보관함으로 옮겼어요`, 'success')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      locked.current = false
+      setBusy(false)
+    }
+  }
 
   const run = async (action: 'duplicate' | 'delete'): Promise<void> => {
     if (locked.current || !ids.length) return
@@ -187,6 +212,16 @@ export function PresetManager({
             <Copy size={14} />
             선택 복제
           </Button>
+          {kind === 'scene' && (
+            <Button
+              disabled={busy || !ids.length || ids.length === presets.length}
+              title="목록에서 숨기고 보관함에 둬요 (씬·그림은 그대로)"
+              onClick={() => void archive()}
+            >
+              <Archive size={14} />
+              선택 보관
+            </Button>
+          )}
           <Button
             disabled={busy || !ids.length || ids.length === presets.length}
             title="프리셋은 최소 1개 남겨주세요"
