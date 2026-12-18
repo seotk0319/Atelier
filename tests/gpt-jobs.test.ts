@@ -15,6 +15,7 @@ vi.mock('../src/main/images/storage', () => ({
     seed: 0,
     createdAt: '',
     virtualFolderId: null,
+    matchPercent: null,
     gradePercent: null
   })
 }))

@@ -1,6 +1,7 @@
 import {
   CalendarX,
   Contrast,
+  Palette,
   Copy,
   FileDown,
   FileUp,
@@ -940,6 +941,14 @@ function BulkBar(): React.JSX.Element {
         onClick={() => openColorGradeBulk([...selection])}
       >
         <Contrast size={13} /> 색감 보정
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={disabled}
+        onClick={() => openColorGradeBulk([...selection], 'match')}
+      >
+        <Palette size={13} /> 색감 맞추기
       </Button>
       <Button
         size="sm"

@@ -2,6 +2,7 @@ import {
   BookImage,
   ClipboardCopy,
   Contrast,
+  Palette,
   Copy,
   Download,
   FileText,
@@ -83,6 +84,9 @@ export function ImageContextMenu({
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => openColorGradeSingle(filePath)}>
           <Contrast size={13} className="text-accent" /> 색감 보정
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => openColorGradeSingle(filePath, 'match')}>
+          <Palette size={13} className="text-accent" /> 색감 맞추기
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => void sendToGpt(filePath, 'edit')}>

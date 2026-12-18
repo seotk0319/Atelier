@@ -546,7 +546,7 @@ export function bindGenerationEvents(): () => void {
   })
   const offImageUpdated = window.nais.on(
     'images:updated',
-    ({ filePath, thumbnail, revision, gradePercent, gradeHasOriginal }) => {
+    ({ filePath, thumbnail, revision, gradePercent, matchPercent, gradeHasOriginal }) => {
       const state = useGenerationStore.getState()
       useGenerationStore.setState({
         history: state.history.map((item) =>
@@ -555,6 +555,7 @@ export function bindGenerationEvents(): () => void {
                 ...item,
                 thumbnail,
                 ...(gradePercent !== undefined ? { gradePercent } : {}),
+                ...(matchPercent !== undefined ? { matchPercent } : {}),
                 ...(gradeHasOriginal !== undefined ? { gradeHasOriginal } : {})
               }
             : item

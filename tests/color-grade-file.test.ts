@@ -1,3 +1,6 @@
+import { initialFilterValues } from '../src/renderer/src/stores/color-grade-store'
+import { colorGrade } from '../src/shared/color-grade'
+import { colorMatch, measureColorMatch } from '../src/shared/color-match'
 import type Database from 'better-sqlite3'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
@@ -10,7 +13,11 @@ import {
   applyPostGenerationGrade,
   collectSceneGradeTargets,
   ensureImageGradesTable,
+  getImageGradeInfo,
   gradeImageFile,
+  gradeImageBuffer,
+  extractPngTextChunks,
+  readPreviewSource,
   resolveGradeOriginalLocation,
   type ColorGradeEnv
 } from '../src/main/images/color-grade-file'
@@ -27,11 +34,14 @@ const censoredPaths = new Set<string>()
 
 const shim = (): Database.Database => sqliteShim(() => raw)
 
-vi.mock('electron', () => ({ BrowserWindow: {}, dialog: {} }))
+vi.mock('electron', () => ({ app: { getPath: () => userDataDir }, BrowserWindow: {}, dialog: {} }))
 vi.mock('../src/main/db', () => ({ getDb: () => shim() }))
 vi.mock('../src/main/images/storage', async () => {
   const { join: j } = await import('path')
   return {
+    scenesRoot: () => scenesDir,
+    imagesRoot: () => imagesDir,
+    hasCensorBackup: (p: string) => censoredPaths.has(p),
     libraryRoot: () => j(userDataDir, 'library'),
     scenePresetDir: (p: string | null) => j(scenesDir, p ?? '기본'),
     sceneDir: (p: string | null, s: string) => j(scenesDir, p ?? '기본', s)
@@ -185,6 +195,242 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
     raw.close()
     rmSync(root, { recursive: true, force: true })
   })
+
+  it.each(['grade', 'match'] as const)(
+    '일괄 %s 적용과 해제는 다른 필터의 그림별 세기를 유지한다',
+    async (entry) => {
+      const { applyColorGradeBatch } = await import('../src/main/images/color-grade-service')
+      const { png } = await makeSyntheticPngWithMetadata()
+      const stored = [20, 70]
+      const filePaths = stored.map((n) => join(imagesDir, 'bulk-' + entry + n + '.png'))
+      for (const [i, path] of filePaths.entries()) {
+        insertImageRow({ filePath: path, bytes: png })
+        await gradeImageFile(
+          shim(),
+          env(),
+          path,
+          entry === 'grade' ? 0 : stored[i],
+          entry === 'match' ? 0 : stored[i]
+        )
+      }
+      const run = (value: number): ReturnType<typeof applyColorGradeBatch> =>
+        applyColorGradeBatch({
+          filePaths,
+          jobId: 'test-' + entry,
+          ...(entry === 'grade' ? { gradePercent: value } : { matchPercent: value }),
+          onProgress: vi.fn(),
+          onImageUpdated: vi.fn(),
+          getBusySceneIds: () => new Set()
+        })
+      for (const value of [50, 0]) {
+        expect(await run(value)).toMatchObject({ applied: 2, failed: 0 })
+        expect(await run(value)).toMatchObject({ skippedUnchanged: 2 })
+        for (const [i, path] of filePaths.entries()) {
+          const pair =
+            entry === 'grade'
+              ? { gradePercent: value, matchPercent: stored[i] }
+              : { gradePercent: stored[i], matchPercent: value }
+          expect(getImageGradeInfo(shim(), path, () => false)).toMatchObject(pair)
+          const expected = await gradeImageBuffer(png, '.png', pair)
+          expect(readFileSync(path).equals(expected)).toBe(true)
+        }
+      }
+    }
+  )
+
+  it('생략한 세기는 저장값을 따르고 기록이 없을 때만 0이다', async () => {
+    const { png } = await makeSyntheticPngWithMetadata()
+    const path = join(imagesDir, 'omitted.png')
+    insertImageRow({ filePath: path, bytes: png })
+    expect(await gradeImageFile(shim(), env(), path)).toMatchObject({ reason: 'unchanged' })
+    expect(await gradeImageFile(shim(), env(), path, undefined, 80)).toMatchObject({
+      gradePercent: 0,
+      matchPercent: 80
+    })
+    expect(await gradeImageFile(shim(), env(), path, 30)).toMatchObject({
+      gradePercent: 30,
+      matchPercent: 80
+    })
+    expect(await gradeImageFile(shim(), env(), path)).toMatchObject({ reason: 'unchanged' })
+    expect(await gradeImageFile(shim(), env(), path, undefined, 0)).toMatchObject({
+      gradePercent: 30,
+      matchPercent: 0
+    })
+    await gradeImageFile(shim(), env(), path, 0)
+    expect(readFileSync(path).equals(png)).toBe(true)
+  })
+
+  it('단일 진입 시 선택한 필터가 0이거나 없을 때만 기본값을 채운다', () => {
+    expect(initialFilterValues('match', { gradePercent: 40, matchPercent: 0 }, '60', '70')).toEqual(
+      { gradePercent: 40, matchPercent: 70 }
+    )
+    expect(initialFilterValues('grade', { gradePercent: 0, matchPercent: 30 }, '60', '70')).toEqual(
+      { gradePercent: 60, matchPercent: 30 }
+    )
+    const both = { gradePercent: 30, matchPercent: 80 }
+    for (const entry of ['grade', 'match'] as const)
+      expect(initialFilterValues(entry, both, '60', '70')).toEqual(both)
+    expect(
+      initialFilterValues('match', { gradePercent: null, matchPercent: null }, null, null)
+    ).toEqual({ gradePercent: 0, matchPercent: 100 })
+    expect(initialFilterValues('grade', null, null, null)).toEqual({
+      gradePercent: 40,
+      matchPercent: 0
+    })
+    expect(initialFilterValues('match', null, '60', '0')).toEqual({
+      gradePercent: 0,
+      matchPercent: 0
+    })
+  })
+
+  it('회전 EXIF가 있는 JPEG의 출력 크기가 맞추기 세기와 무관하다', async () => {
+    const jpeg = await sharp(makePatternRgba(), { raw: { width: W, height: H, channels: 4 } })
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer()
+    expect((await sharp(jpeg).metadata()).orientation).toBe(6)
+    for (const gradePercent of [0, 40])
+      for (const matchPercent of [0, 100]) {
+        const buf = await gradeImageBuffer(jpeg, '.jpg', { gradePercent, matchPercent })
+        expect(await sharp(buf).metadata()).toMatchObject({ width: W, height: H })
+      }
+  })
+
+  it('큰 RGB 원본의 256px 통계를 미리보기와 실제 맞추기에 공유한다', async () => {
+    const width = 512,
+      height = 320
+    const rgb = Buffer.alloc(width * height * 3)
+    for (let i = 0; i < rgb.length; i++) rgb[i] = (i * 19) % 253
+    const src = sharp(rgb, { raw: { width, height, channels: 3 } })
+    const png = await src.png().toBuffer()
+    const sample = await src.clone().resize(256, 256, { fit: 'inside' }).raw().toBuffer()
+    const stats = measureColorMatch(sample, 3)
+    const file = join(imagesDir, 'large.png')
+    insertImageRow({ filePath: file, bytes: png })
+    const basic = await readPreviewSource(shim(), env(), file, 120)
+    expect(basic.matchStats).toBeNull()
+    const preview = await readPreviewSource(shim(), env(), file, 120, true)
+    expect(preview.base64).toBe(basic.base64)
+    expect(preview.matchStats).toEqual(stats)
+    const result = await gradeImageBuffer(png, '.png', { gradePercent: 0, matchPercent: 100 })
+    expect((await sharp(result).raw().toBuffer()).equals(colorMatch(rgb, 3, 100, stats))).toBe(true)
+  })
+
+  it('기존 보정 표에 맞추기 열을 한 번만 추가하고 기존 값과 DB 판을 보존한다', () => {
+    const db = new DatabaseSync(':memory:')
+    try {
+      db.exec(
+        'PRAGMA user_version=24; CREATE TABLE image_grades(image_id INTEGER PRIMARY KEY,percent INTEGER NOT NULL,original_path TEXT); INSERT INTO image_grades VALUES(7,40,NULL)'
+      )
+      const conn = sqliteShim(() => db)
+      ensureImageGradesTable(conn)
+      ensureImageGradesTable(conn)
+      expect(db.prepare('SELECT percent,match_percent FROM image_grades').get()).toMatchObject({
+        percent: 40,
+        match_percent: 0
+      })
+      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 24 })
+    } finally {
+      db.close()
+    }
+  })
+
+  it.each([
+    [0, 100],
+    [40, 0],
+    [40, 100],
+    [0, 0]
+  ])('보정 %i, 맞추기 %i 순서와 PNG 메타데이터', async (gradePercent, matchPercent) => {
+    const { png, rgba } = await makeSyntheticPngWithMetadata()
+    const result = await gradeImageBuffer(png, '.png', { gradePercent, matchPercent })
+    const matched = colorMatch(rgba, 4, matchPercent, measureColorMatch(rgba, 4))
+    const expected = colorGrade(matched, 4, gradePercent)
+    expect((await sharp(result).raw().toBuffer()).equals(expected)).toBe(true)
+    expect(extractPngTextChunks(result)).toEqual(extractPngTextChunks(png))
+    if (!gradePercent && !matchPercent) expect(result.equals(png)).toBe(true)
+  })
+
+  it('두 값이 모두 같을 때만 건너뛰고 변경·미리보기·복원은 보관 원본을 사용한다', async () => {
+    const { png } = await makeSyntheticPngWithMetadata()
+    const file = join(imagesDir, 'match.png')
+    const id = insertImageRow({ filePath: file, bytes: png })
+    for (const [gradePercent, matchPercent] of [
+      [0, 100],
+      [40, 100],
+      [40, 60],
+      [0, 60]
+    ]) {
+      expect(await gradeImageFile(shim(), env(), file, gradePercent, matchPercent)).toMatchObject({
+        status: 'applied',
+        gradePercent,
+        matchPercent
+      })
+      const expected = await gradeImageBuffer(png, '.png', { gradePercent, matchPercent })
+      expect(readFileSync(file).equals(expected)).toBe(true)
+      expect(await gradeImageFile(shim(), env(), file, gradePercent, matchPercent)).toEqual({
+        status: 'skipped',
+        reason: 'unchanged'
+      })
+    }
+    const preview = await readPreviewSource(shim(), env(), file)
+    expect(preview).toMatchObject({
+      gradePercent: 0,
+      matchPercent: 60,
+      matchStats: measureColorMatch(await sharp(png).raw().toBuffer(), 4)
+    })
+    rmSync(file)
+    expect(await gradeImageFile(shim(), env(), file, 0, 60)).toMatchObject({ status: 'applied' })
+    expect(await gradeImageFile(shim(), env(), file, 0, 0)).toMatchObject({
+      status: 'applied',
+      matchPercent: null,
+      gradePercent: null
+    })
+    expect(readFileSync(file).equals(png)).toBe(true)
+    expect(raw.prepare('SELECT 1 FROM image_grades WHERE image_id=?').get(id)).toBeUndefined()
+  })
+
+  it.each([0, 40])(
+    '자동 맞추기와 보정 %i를 상속하고 자식 파일에는 다시 적용하지 않는다',
+    async (grade) => {
+      const { png } = await makeSyntheticPngWithMetadata()
+      const parent = join(imagesDir, 'parent-' + grade + '.png')
+      const parentId = insertImageRow({ filePath: parent, bytes: png })
+      const settings = {
+        db: shim(),
+        env: env(),
+        autoEnabled: grade > 0,
+        autoPercent: 40,
+        matchEnabled: true,
+        matchPercent: 80
+      }
+      expect(
+        await applyPostGenerationGrade({
+          ...settings,
+          filePath: parent,
+          imageId: parentId,
+          hasSource: false
+        })
+      ).toMatchObject({ gradePercent: grade, matchPercent: 80, gradeHasOriginal: true })
+      const child = join(imagesDir, 'child-' + grade + '.png')
+      const childId = insertImageRow({ filePath: child, bytes: png })
+      expect(
+        await applyPostGenerationGrade({
+          ...settings,
+          filePath: child,
+          imageId: childId,
+          hasSource: true,
+          sourceFilePath: parent,
+          matchPercent: 10
+        })
+      ).toMatchObject({ gradePercent: grade, matchPercent: 80, gradeHasOriginal: false })
+      expect(readFileSync(child).equals(png)).toBe(true)
+      expect(
+        raw
+          .prepare('SELECT percent,match_percent,original_path FROM image_grades WHERE image_id=?')
+          .get(childId)
+      ).toMatchObject({ percent: grade, match_percent: 80, original_path: null })
+    }
+  )
 
   it('40%를 두 번 걸어도 한 번 건 결과와 같고, 40% 뒤 70%는 처음부터 70%와 같다', async () => {
     const { png } = await makeSyntheticPngWithMetadata()

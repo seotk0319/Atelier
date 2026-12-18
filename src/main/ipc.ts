@@ -1298,14 +1298,15 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
       filePath: info.filePath,
       sceneId: info.sceneId,
       gradePercent: info.gradePercent,
+      matchPercent: info.matchPercent,
       hasOriginal: info.hasOriginal,
       censored: info.censored
     }
   })
 
-  handle('colorGrade:previewSource', async ({ filePath, maxSide }) => {
+  handle('colorGrade:previewSource', async ({ filePath, maxSide, needMatchStats }) => {
     try {
-      return await readColorGradePreviewSource(filePath, maxSide)
+      return await readColorGradePreviewSource(filePath, maxSide, needMatchStats)
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) }
     }
@@ -1315,11 +1316,12 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
     collectTargetsForScenes(sceneIds, busySceneIdSet())
   )
 
-  handle('colorGrade:apply', async ({ filePaths, percent, jobId }) =>
+  handle('colorGrade:apply', async ({ filePaths, gradePercent, matchPercent, jobId }) =>
     applyColorGradeBatch({
       jobId,
       filePaths,
-      percent,
+      gradePercent,
+      matchPercent,
       getBusySceneIds: busySceneIdSet,
       onImageUpdated: (outcome) => {
         broadcast('images:updated', {
@@ -1327,6 +1329,7 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
           thumbnail: outcome.thumbnail,
           revision: outcome.revision,
           gradePercent: outcome.gradePercent,
+          matchPercent: outcome.matchPercent,
           gradeHasOriginal: outcome.hasOriginal
         })
         if (outcome.sceneId != null) {

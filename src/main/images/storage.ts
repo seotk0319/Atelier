@@ -204,6 +204,7 @@ export async function saveGeneratedImage(input: {
       createdAt: new Date().toISOString(),
       virtualFolderId: null,
       gradePercent: null,
+      matchPercent: null,
       gradeHasOriginal: false
     }
   } catch (error) {
@@ -348,7 +349,7 @@ export function listImages(
   const rows = db
     .prepare(
       `SELECT i.id, i.file_path, b.thumbnail, i.kind, i.seed, i.created_at, i.library_folder_id,
-              g.percent AS grade_percent, g.original_path AS grade_original_path
+              g.percent AS grade_percent, g.match_percent, g.original_path AS grade_original_path
        FROM images i
        LEFT JOIN image_blobs b ON b.image_id = i.id
        LEFT JOIN image_grades g ON g.image_id = i.id
@@ -363,6 +364,7 @@ export function listImages(
     created_at: string
     library_folder_id: number | null
     grade_percent: number | null
+    match_percent: number | null
     grade_original_path: string | null
   }[]
 
@@ -377,6 +379,7 @@ export function listImages(
       createdAt: r.created_at,
       virtualFolderId: r.library_folder_id,
       gradePercent: r.grade_percent ?? null,
+      matchPercent: r.match_percent ?? null,
       gradeHasOriginal: r.grade_original_path != null
     }))
   }

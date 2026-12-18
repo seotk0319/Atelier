@@ -1,3 +1,4 @@
+import { colorLabel } from '../stores/color-grade-store'
 import { ArrowLeft, Dices, Loader2, Lock, Minus, Play, Plus, Star, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Scene } from '@shared/types'
@@ -383,7 +384,7 @@ export function SceneDetail({ scene }: { scene: Scene }): React.JSX.Element {
                   </button>
                   {img.gradePercent != null && (
                     <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
-                      색감 {img.gradePercent}
+                      {colorLabel(img)}
                     </span>
                   )}
                 </div>

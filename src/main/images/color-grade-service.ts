@@ -41,12 +41,16 @@ export function getGradeOriginalPathForFile(filePath: string): string | null {
 export function recordInheritedGradeForImage(
   imageId: number,
   sourceFilePath: string | null | undefined
-): number | null {
+): ReturnType<typeof recordInheritedGrade> {
   return recordInheritedGrade(getDb(), imageId, sourceFilePath)
 }
 
-export function gradeImagePath(filePath: string, percent: number): Promise<GradeFileOutcome> {
-  return gradeImageFile(getDb(), createEnv(), filePath, percent)
+export function gradeImagePath(
+  filePath: string,
+  gradePercent?: number,
+  matchPercent?: number
+): Promise<GradeFileOutcome> {
+  return gradeImageFile(getDb(), createEnv(), filePath, gradePercent, matchPercent)
 }
 
 export function applyPostGenerationGradeForSaved(opts: {
@@ -62,6 +66,8 @@ export function applyPostGenerationGradeForSaved(opts: {
     filePath: opts.filePath,
     hasSource: opts.hasSource,
     sourceFilePath: opts.sourceFilePath,
+    matchEnabled: getSetting('color_match_auto') === '1',
+    matchPercent: parseColorGradePercent(getSetting('color_match_percent'), 100),
     autoEnabled: getSetting('color_grade_auto') === '1',
     autoPercent: parseColorGradePercent(getSetting('color_grade_percent'))
   })
@@ -69,9 +75,10 @@ export function applyPostGenerationGradeForSaved(opts: {
 
 export function readColorGradePreviewSource(
   filePath: string,
-  maxSide = 960
+  maxSide = 960,
+  needMatchStats = false
 ): ReturnType<typeof readPreviewSource> {
-  return readPreviewSource(getDb(), createEnv(), filePath, maxSide)
+  return readPreviewSource(getDb(), createEnv(), filePath, maxSide, needMatchStats)
 }
 
 export function collectTargetsForScenes(
@@ -94,12 +101,13 @@ export function cancelColorGradeJob(jobId: string): void {
 export async function applyColorGradeBatch(opts: {
   jobId: string
   filePaths: string[]
-  percent: number
+  gradePercent?: number
+  matchPercent?: number
   getBusySceneIds: () => Set<number>
   onImageUpdated: (outcome: Extract<GradeFileOutcome, { status: 'applied' }>) => void
   onProgress: (progress: ColorGradeProgress) => void
 }): Promise<ColorGradeBatchResult> {
-  const { jobId, filePaths, percent, getBusySceneIds, onImageUpdated, onProgress } = opts
+  const { jobId, filePaths, getBusySceneIds, onImageUpdated, onProgress } = opts
   const db = getDb()
   const env = createEnv()
   const result: ColorGradeBatchResult = {
@@ -147,7 +155,13 @@ export async function applyColorGradeBatch(opts: {
       }
 
       try {
-        const outcome = await gradeImageFile(db, env, filePath, percent)
+        const outcome = await gradeImageFile(
+          db,
+          env,
+          filePath,
+          opts.gradePercent,
+          opts.matchPercent
+        )
         if (outcome.status === 'applied') {
           result.applied++
           onImageUpdated(outcome)

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ClipboardCopy,
   Contrast,
+  Palette,
   Eraser,
   FileText,
   ImagePlus,
@@ -31,7 +32,7 @@ import { cn } from '../lib/utils'
 import { setImagePathDrag } from '../lib/image-drag'
 import { randomSeed, useGenerationStore } from '../stores/generation-store'
 import { openCensor } from '../stores/censor-store'
-import { openColorGradeSingle } from '../stores/color-grade-store'
+import { colorLabel, openColorGradeSingle } from '../stores/color-grade-store'
 import { useMetadataStore } from '../stores/metadata-store'
 import { buildSceneRequest, useScenesStore } from '../stores/scenes-store'
 import { toast } from '../stores/toast-store'
@@ -211,7 +212,7 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
   useEffect(() => {
     return window.nais.on(
       'images:updated',
-      ({ filePath, thumbnail, gradePercent, gradeHasOriginal }) => {
+      ({ filePath, thumbnail, gradePercent, matchPercent, gradeHasOriginal }) => {
         setImages((list) =>
           list.map((img) =>
             img.filePath === filePath
@@ -219,6 +220,7 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                   ...img,
                   thumbnail,
                   ...(gradePercent !== undefined ? { gradePercent } : {}),
+                  ...(matchPercent !== undefined ? { matchPercent } : {}),
                   ...(gradeHasOriginal !== undefined ? { gradeHasOriginal } : {})
                 }
               : img
@@ -790,7 +792,7 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                           <span className="inline-flex h-7 items-center rounded-md border border-line bg-surface/95 px-2 text-[12px] font-semibold tabular-nums text-accent shadow">
                             {holdingOriginal && current.gradeHasOriginal
                               ? '원본'
-                              : `색감 ${current.gradePercent}`}
+                              : colorLabel(current)}
                           </span>
                           {current.gradeHasOriginal && (
                             <Button
@@ -823,6 +825,11 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                     </ContextMenuItem>
                     <ContextMenuItem onSelect={() => openColorGradeSingle(current.filePath)}>
                       <Contrast size={13} className="text-accent" /> 색감 보정
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      onSelect={() => openColorGradeSingle(current.filePath, 'match')}
+                    >
+                      <Palette size={13} className="text-accent" /> 색감 맞추기
                     </ContextMenuItem>
                     <ContextMenuItem onSelect={() => void showMeta({ filePath: current.filePath })}>
                       <FileText size={13} className="text-sky-400" /> 메타데이터 확인
@@ -943,7 +950,7 @@ export function SceneCuration({ onClose }: { onClose: () => void }): React.JSX.E
                       )}
                       {img.gradePercent != null && (
                         <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
-                          색감 {img.gradePercent}
+                          {colorLabel(img)}
                         </span>
                       )}
                     </button>

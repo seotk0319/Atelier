@@ -1,5 +1,6 @@
 // 메인 프로세스와 렌더러가 공유하는 타입.
 // 규칙: 렌더러는 이 타입들로만 메인과 대화한다 (IPC 계약).
+import type { ColorMatchStats } from './color-match'
 import type {
   InboxConnectResult,
   InboxQuery,
@@ -296,8 +297,9 @@ export interface HistoryItem {
   createdAt: string
   /** 실제 파일 경로와 무관한 라이브러리 가상 폴더 소속 */
   virtualFolderId: number | null
-  /** 색감 보정 세기(1~100), 미적용이면 null */
+  /** 보정·맞추기 세기(0~100), 처리 기록이 없으면 둘 다 null */
   gradePercent: number | null
+  matchPercent: number | null
   /** 색감 보정 원본 보관본이 있어 되돌리기·원본 비교가 가능한지 */
   gradeHasOriginal?: boolean
 }
@@ -477,8 +479,9 @@ export interface SceneImage {
   thumbnail: string
   seed: number | null
   favorite: boolean
-  /** 색감 보정 세기(1~100), 미적용이면 null */
+  /** 보정·맞추기 세기(0~100), 처리 기록이 없으면 둘 다 null */
   gradePercent: number | null
+  matchPercent: number | null
   /** 색감 보정 원본 보관본이 있어 되돌리기·원본 비교가 가능한지 */
   gradeHasOriginal?: boolean
 }
@@ -490,6 +493,7 @@ export interface ColorGradeTarget {
   sceneId: number | null
   favorite: boolean
   gradePercent: number | null
+  matchPercent: number | null
   hasOriginal: boolean
   censored: boolean
 }
@@ -766,6 +770,7 @@ export interface IpcInvokeMap {
           filePath: string
           sceneId: number | null
           gradePercent: number | null
+          matchPercent: number | null
           hasOriginal: boolean
           censored: boolean
         }
@@ -773,13 +778,15 @@ export interface IpcInvokeMap {
   }
   /** 색감 보정: 미리보기용 원본 축소 PNG(base64) */
   'colorGrade:previewSource': {
-    req: { filePath: string; maxSide?: number }
+    req: { filePath: string; maxSide?: number; needMatchStats?: boolean }
     res:
       | {
           base64: string
+          matchStats: ColorMatchStats | null
           width: number
           height: number
           gradePercent: number | null
+          matchPercent: number | null
           hasOriginal: boolean
           censored: boolean
         }
@@ -790,9 +797,9 @@ export interface IpcInvokeMap {
     req: { sceneIds: number[] }
     res: { all: ColorGradeTarget[]; favorites: ColorGradeTarget[]; busySceneIds: number[] }
   }
-  /** 색감 보정: 한 장 또는 여러 장 적용·되돌리기(percent=0) */
+  /** 색감 보정: 생략한 필터는 그림별 저장값 유지, 둘 다 0이면 원본 복원 */
   'colorGrade:apply': {
-    req: { filePaths: string[]; percent: number; jobId: string }
+    req: { filePaths: string[]; gradePercent?: number; matchPercent?: number; jobId: string }
     res: ColorGradeBatchResult
   }
   /** 색감 보정: 진행 중인 일괄 작업 중단 */
@@ -1125,6 +1132,7 @@ export interface IpcEventMap {
     thumbnail: string
     revision: number
     gradePercent?: number | null
+    matchPercent?: number | null
     gradeHasOriginal?: boolean
   }
   /** 색감 보정 일괄 진행 상황 */

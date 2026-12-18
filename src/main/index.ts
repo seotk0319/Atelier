@@ -430,6 +430,7 @@ app.whenReady().then(async () => {
       })
       if (postGrade.thumbnail) saved.thumbnail = postGrade.thumbnail
       saved.gradePercent = postGrade.gradePercent
+      saved.matchPercent = postGrade.matchPercent
       saved.gradeHasOriginal = postGrade.gradeHasOriginal
 
       // 실제 이미지 저장까지 성공한 건만 PC 현지 자정 기준 계정·모델별 장수에 포함한다.

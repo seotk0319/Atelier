@@ -1,3 +1,4 @@
+import { colorLabel } from '../stores/color-grade-store'
 import { History, Trash2 } from 'lucide-react'
 import { useEffect } from 'react'
 import { cn } from '../lib/utils'
@@ -119,7 +120,7 @@ export function HistoryPanel(): React.JSX.Element {
                   <KindBadge kind={item.kind} />
                   {item.gradePercent != null && (
                     <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
-                      색감 {item.gradePercent}
+                      {colorLabel(item)}
                     </span>
                   )}
                   {/* 호버 삭제 — 저장 설정의 실제 삭제 정책을 그대로 표시 */}
