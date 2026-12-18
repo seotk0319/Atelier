@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { GPT_STARTER_PRESETS } from '@shared/gpt'
+import { GPT_DEFAULT_MODEL, GPT_MODELS, GPT_STARTER_PRESETS } from '@shared/gpt'
 import type {
   GptAuthStatus,
   GptJob,
@@ -71,16 +71,22 @@ const DEFAULT_FORM: Form = {
   prompt: '',
   size: 'auto',
   quality: 'auto',
-  model: 'gpt-5.6-luna',
+  model: GPT_DEFAULT_MODEL,
   mode: 'direct',
   count: 1
 }
 
 function loadForm(): Form {
   try {
+    const { modelVersion, model, ...saved } = JSON.parse(
+      localStorage.getItem(FORM_KEY) ?? '{}'
+    ) as Partial<Form> & { modelVersion?: number }
+    // 이전 양식은 다른 항목만 바꿔도 당시 기본 모델을 함께 저장했다.
+    const legacyDefault = modelVersion == null && model === 'gpt-5.6-luna'
     return {
       ...DEFAULT_FORM,
-      ...(JSON.parse(localStorage.getItem(FORM_KEY) ?? '{}') as Partial<Form>)
+      ...saved,
+      model: model && GPT_MODELS.includes(model) && !legacyDefault ? model : GPT_DEFAULT_MODEL
     }
   } catch {
     return DEFAULT_FORM
@@ -110,7 +116,10 @@ export const useGptStore = create<GptState>((set, get) => ({
   setForm: (patch) => {
     set(patch)
     const { prompt, size, quality, model, mode, count } = { ...get(), ...patch }
-    localStorage.setItem(FORM_KEY, JSON.stringify({ prompt, size, quality, model, mode, count }))
+    localStorage.setItem(
+      FORM_KEY,
+      JSON.stringify({ prompt, size, quality, model, mode, count, modelVersion: 1 })
+    )
   },
   addRefs: (refs) =>
     set({

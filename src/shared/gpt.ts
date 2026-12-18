@@ -3,7 +3,9 @@
  * image_generation 도구를 붙여 보낸다. 요청 모양은 ima2-gen(MIT, lidge-jun)을 참고했다.
  */
 
+export const GPT_DEFAULT_MODEL = 'gpt-6.3-astra'
 export const GPT_MODELS = [
+  GPT_DEFAULT_MODEL,
   'gpt-6-astra',
   'gpt-5.6-luna',
   'gpt-5.6-terra',
