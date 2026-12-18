@@ -1,3 +1,6 @@
+import { join } from 'node:path'
+import { basicPreset, type ColorPreset } from '../../shared/color-preset'
+import { ColorPresets } from './color-presets'
 import { app } from 'electron'
 import type {
   ColorGradeBatchResult,
@@ -20,6 +23,17 @@ import {
   type ImageGradeInfo
 } from './color-grade-file'
 import { hasCensorBackup, imagesRoot, scenesRoot } from './storage'
+
+let catalog: ColorPresets | undefined
+export function colorPresets(): ColorPresets {
+  return (catalog ??= new ColorPresets(join(app.getPath('userData'), 'color-presets')))
+}
+function resolvePreset(id: string, percent: number): ColorPreset {
+  if (percent === 0) return basicPreset
+  const preset = colorPresets().get(id)
+  if (!preset) throw new Error('색감 프리셋을 찾을 수 없어요')
+  return preset
+}
 
 function createEnv(): ColorGradeEnv {
   return {
@@ -47,18 +61,27 @@ export function recordInheritedGradeForImage(
 
 export function gradeImagePath(
   filePath: string,
-  gradePercent?: number,
-  matchPercent?: number
+  percent: number,
+  presetId = 'basic'
 ): Promise<GradeFileOutcome> {
-  return gradeImageFile(getDb(), createEnv(), filePath, gradePercent, matchPercent)
+  return gradeImageFile(getDb(), createEnv(), filePath, percent, resolvePreset(presetId, percent))
 }
 
+let notifiedMissingPreset = false
 export function applyPostGenerationGradeForSaved(opts: {
+  onPresetMissing: () => void
   imageId: number
   filePath: string
   hasSource: boolean
   sourceFilePath?: string | null
 }): ReturnType<typeof applyPostGenerationGrade> {
+  const autoEnabled = getSetting('color_grade_auto') === '1'
+  const autoPercent = parseColorGradePercent(getSetting('color_grade_percent'))
+  const preset = colorPresets().get(getSetting('color_preset') ?? basicPreset.id)
+  if (!opts.hasSource && autoEnabled && autoPercent > 0 && !preset && !notifiedMissingPreset) {
+    notifiedMissingPreset = true
+    opts.onPresetMissing()
+  }
   return applyPostGenerationGrade({
     db: getDb(),
     env: createEnv(),
@@ -66,19 +89,17 @@ export function applyPostGenerationGradeForSaved(opts: {
     filePath: opts.filePath,
     hasSource: opts.hasSource,
     sourceFilePath: opts.sourceFilePath,
-    matchEnabled: getSetting('color_match_auto') === '1',
-    matchPercent: parseColorGradePercent(getSetting('color_match_percent'), 100),
-    autoEnabled: getSetting('color_grade_auto') === '1',
-    autoPercent: parseColorGradePercent(getSetting('color_grade_percent'))
+    preset,
+    autoEnabled: autoEnabled && !!preset,
+    autoPercent
   })
 }
 
 export function readColorGradePreviewSource(
   filePath: string,
-  maxSide = 960,
-  needMatchStats = false
+  maxSide = 960
 ): ReturnType<typeof readPreviewSource> {
-  return readPreviewSource(getDb(), createEnv(), filePath, maxSide, needMatchStats)
+  return readPreviewSource(getDb(), createEnv(), filePath, maxSide)
 }
 
 export function collectTargetsForScenes(
@@ -101,13 +122,14 @@ export function cancelColorGradeJob(jobId: string): void {
 export async function applyColorGradeBatch(opts: {
   jobId: string
   filePaths: string[]
-  gradePercent?: number
-  matchPercent?: number
+  percent: number
+  presetId: string
   getBusySceneIds: () => Set<number>
   onImageUpdated: (outcome: Extract<GradeFileOutcome, { status: 'applied' }>) => void
   onProgress: (progress: ColorGradeProgress) => void
 }): Promise<ColorGradeBatchResult> {
   const { jobId, filePaths, getBusySceneIds, onImageUpdated, onProgress } = opts
+  const preset = resolvePreset(opts.presetId, opts.percent)
   const db = getDb()
   const env = createEnv()
   const result: ColorGradeBatchResult = {
@@ -155,13 +177,7 @@ export async function applyColorGradeBatch(opts: {
       }
 
       try {
-        const outcome = await gradeImageFile(
-          db,
-          env,
-          filePath,
-          opts.gradePercent,
-          opts.matchPercent
-        )
+        const outcome = await gradeImageFile(db, env, filePath, opts.percent, preset)
         if (outcome.status === 'applied') {
           result.applied++
           onImageUpdated(outcome)

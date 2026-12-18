@@ -1,3 +1,4 @@
+import { storedColor } from '../../shared/color-preset'
 /**
  * GPT 이미지 작업. 누른 장 수만큼 바로 동시에 보낸다 (상한 없음).
  * ChatGPT가 잠시 기다리라고 하거나(429) 서버가 일시적으로 실패하면 그 장만 기다렸다가 다시 보낸다.
@@ -265,7 +266,7 @@ export function listImages(limit: number, offset: number): { items: HistoryItem[
   const rows = db
     .prepare(
       `SELECT i.id, i.file_path, b.thumbnail, i.kind, i.seed, i.created_at, i.library_folder_id,
-              g.percent AS grade_percent, g.match_percent, g.original_path AS grade_original_path
+              g.percent, g.match_percent, g.preset_id, g.original_path AS grade_original_path
        FROM images i
        LEFT JOIN image_blobs b ON b.image_id = i.id
        LEFT JOIN image_grades g ON g.image_id = i.id
@@ -279,7 +280,8 @@ export function listImages(limit: number, offset: number): { items: HistoryItem[
     seed: number | null
     created_at: string
     library_folder_id: number | null
-    grade_percent: number | null
+    percent: number | null
+    preset_id: string | null
     match_percent: number | null
     grade_original_path: string | null
   }[]
@@ -295,8 +297,7 @@ export function listImages(limit: number, offset: number): { items: HistoryItem[
       seed: r.seed,
       createdAt: r.created_at,
       virtualFolderId: r.library_folder_id,
-      gradePercent: r.grade_percent ?? null,
-      matchPercent: r.match_percent ?? null,
+      ...storedColor(r),
       gradeHasOriginal: r.grade_original_path != null
     })),
     total: n

@@ -1,3 +1,4 @@
+import { storedColor } from '../../shared/color-preset'
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { createHash, randomUUID } from 'crypto'
@@ -204,7 +205,7 @@ export async function saveGeneratedImage(input: {
       createdAt: new Date().toISOString(),
       virtualFolderId: null,
       gradePercent: null,
-      matchPercent: null,
+      presetId: null,
       gradeHasOriginal: false
     }
   } catch (error) {
@@ -349,7 +350,7 @@ export function listImages(
   const rows = db
     .prepare(
       `SELECT i.id, i.file_path, b.thumbnail, i.kind, i.seed, i.created_at, i.library_folder_id,
-              g.percent AS grade_percent, g.match_percent, g.original_path AS grade_original_path
+              g.percent, g.match_percent, g.preset_id, g.original_path AS grade_original_path
        FROM images i
        LEFT JOIN image_blobs b ON b.image_id = i.id
        LEFT JOIN image_grades g ON g.image_id = i.id
@@ -363,7 +364,8 @@ export function listImages(
     seed: number | null
     created_at: string
     library_folder_id: number | null
-    grade_percent: number | null
+    percent: number | null
+    preset_id: string | null
     match_percent: number | null
     grade_original_path: string | null
   }[]
@@ -378,8 +380,7 @@ export function listImages(
       seed: r.seed,
       createdAt: r.created_at,
       virtualFolderId: r.library_folder_id,
-      gradePercent: r.grade_percent ?? null,
-      matchPercent: r.match_percent ?? null,
+      ...storedColor(r),
       gradeHasOriginal: r.grade_original_path != null
     }))
   }

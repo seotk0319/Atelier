@@ -423,6 +423,7 @@ app.whenReady().then(async () => {
 
       // 먼저 그대로 저장한 뒤 색감 보정(자동 또는 I2I·인페인트 상속). 실패해도 그림과 기록은 남는다.
       const postGrade = await applyPostGenerationGradeForSaved({
+        onPresetMissing: () => broadcast('colorPreset:autoSkipped', {}),
         imageId: saved.id,
         filePath: saved.filePath,
         hasSource: Boolean(source),
@@ -430,7 +431,7 @@ app.whenReady().then(async () => {
       })
       if (postGrade.thumbnail) saved.thumbnail = postGrade.thumbnail
       saved.gradePercent = postGrade.gradePercent
-      saved.matchPercent = postGrade.matchPercent
+      saved.presetId = postGrade.presetId
       saved.gradeHasOriginal = postGrade.gradeHasOriginal
 
       // 실제 이미지 저장까지 성공한 건만 PC 현지 자정 기준 계정·모델별 장수에 포함한다.

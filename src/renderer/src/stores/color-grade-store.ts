@@ -1,10 +1,9 @@
+import { selectedPresetId, basicPreset, type PresetList } from '@shared/color-preset'
 import { create } from 'zustand'
 
 type ColorGradeMode = 'single' | 'bulk' | null
 
-type Entry = 'grade' | 'match'
-
-function clampStep10(raw: string | null | undefined, fallback = 40): number {
+export function clampStep10(raw: string | null | undefined, fallback = 40): number {
   if (raw == null || raw.trim() === '') return fallback
   const n = Number(raw)
   if (!Number.isFinite(n)) return fallback
@@ -12,64 +11,77 @@ function clampStep10(raw: string | null | undefined, fallback = 40): number {
   return Math.round(clamped / 10) * 10
 }
 
-/** 진입한 필터가 꺼져 있을 때만 그 필터의 기본 세기를 채운다. */
-export function initialFilterValues(
-  entry: Entry,
-  stored: { gradePercent: number | null; matchPercent: number | null } | null,
-  gradeSetting: string | null | undefined,
-  matchSetting: string | null | undefined
-): { gradePercent: number; matchPercent: number } {
-  return {
-    gradePercent: stored?.gradePercent || (entry === 'grade' ? clampStep10(gradeSetting, 40) : 0),
-    matchPercent: stored?.matchPercent || (entry === 'match' ? clampStep10(matchSetting, 100) : 0)
-  }
+export const useColorPresets = create<PresetList>(() => ({ presets: [basicPreset], errors: [] }))
+export function initialColor(
+  stored: { gradePercent: number | null; presetId: string | null } | null,
+  presets: PresetList['presets'],
+  selection: string | null,
+  setting: string | null
+): { presetId: string; percent: number } {
+  if (
+    stored?.gradePercent != null &&
+    stored.presetId &&
+    presets.some((p) => p.id === stored.presetId)
+  )
+    return { presetId: stored.presetId, percent: stored.gradePercent }
+  return { presetId: selectedPresetId(presets, selection), percent: clampStep10(setting) }
 }
-
-export function colorLabel({
-  gradePercent,
-  matchPercent
+export function colorLabel(
+  image: { gradePercent: number | null; presetId: string | null },
+  presets: PresetList['presets']
+): string {
+  const name = presets.find((p) => p.id === image.presetId)?.name
+  if (!name) return '색감 ?'
+  const chars = Array.from(image.presetId === 'basic' ? '색감' : name)
+  return (
+    (chars.length > 8 ? chars.slice(0, 8).join('') + '…' : chars.join('')) +
+    ' ' +
+    (image.gradePercent ?? 0)
+  )
+}
+export function ColorLabel({
+  image
 }: {
-  gradePercent: number | null
-  matchPercent: number | null
+  image: { gradePercent: number | null; presetId: string | null }
 }): string {
-  if (!matchPercent) return '색감 ' + (gradePercent ?? 0)
-  return '맞추기 ' + matchPercent + (gradePercent ? ' · 보정 ' + gradePercent : '')
+  return colorLabel(
+    image,
+    useColorPresets((s) => s.presets)
+  )
 }
 
 interface ColorGradeState {
-  entry: Entry
   mode: ColorGradeMode
   filePath: string | null
   sceneIds: number[]
   openSeq: number
-  openSingle: (filePath: string, entry?: Entry) => void
-  openBulk: (sceneIds: number[], entry?: Entry) => void
+  openSingle: (filePath: string) => void
+  openBulk: (sceneIds: number[]) => void
   close: () => void
 }
 
 export const useColorGradeStore = create<ColorGradeState>((set) => ({
-  entry: 'grade',
   mode: null,
   filePath: null,
   sceneIds: [],
   openSeq: 0,
-  openSingle: (filePath, entry = 'grade') =>
-    set((s) => ({ entry, mode: 'single', filePath, sceneIds: [], openSeq: s.openSeq + 1 })),
-  openBulk: (sceneIds, entry = 'grade') =>
+  openSingle: (filePath) =>
+    set((s) => ({ mode: 'single', filePath, sceneIds: [], openSeq: s.openSeq + 1 })),
+  openBulk: (sceneIds) =>
     set((s) =>
       sceneIds.length > 0
-        ? { entry, mode: 'bulk', filePath: null, sceneIds, openSeq: s.openSeq + 1 }
+        ? { mode: 'bulk', filePath: null, sceneIds, openSeq: s.openSeq + 1 }
         : { mode: null, filePath: null, sceneIds: [] }
     ),
   close: () => set({ mode: null, filePath: null, sceneIds: [] })
 }))
 
 /** 이미지 한 장 색감 보정 창 열기 */
-export function openColorGradeSingle(filePath: string, entry?: Entry): void {
-  useColorGradeStore.getState().openSingle(filePath, entry)
+export function openColorGradeSingle(filePath: string): void {
+  useColorGradeStore.getState().openSingle(filePath)
 }
 
 /** 씬 탭 일괄 색감 보정 창 열기 */
-export function openColorGradeBulk(sceneIds: number[], entry?: Entry): void {
-  useColorGradeStore.getState().openBulk(sceneIds, entry)
+export function openColorGradeBulk(sceneIds: number[]): void {
+  useColorGradeStore.getState().openBulk(sceneIds)
 }

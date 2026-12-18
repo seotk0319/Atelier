@@ -1,4 +1,4 @@
-import { colorLabel } from '../stores/color-grade-store'
+import { ColorLabel } from '../stores/color-grade-store'
 import {
   ChevronDown,
   ChevronRight,
@@ -91,7 +91,7 @@ export function LibraryView(): React.JSX.Element {
   useEffect(() => {
     return window.nais.on(
       'images:updated',
-      ({ filePath, thumbnail, gradePercent, matchPercent, gradeHasOriginal }) => {
+      ({ filePath, thumbnail, gradePercent, presetId, gradeHasOriginal }) => {
         setItems((list) =>
           list.map((item) =>
             item.filePath === filePath
@@ -99,7 +99,7 @@ export function LibraryView(): React.JSX.Element {
                   ...item,
                   thumbnail,
                   ...(gradePercent !== undefined ? { gradePercent } : {}),
-                  ...(matchPercent !== undefined ? { matchPercent } : {}),
+                  ...(presetId !== undefined ? { presetId } : {}),
                   ...(gradeHasOriginal !== undefined ? { gradeHasOriginal } : {})
                 }
               : item
@@ -829,7 +829,7 @@ function ImageCardSquare({
         )}
         {item.gradePercent != null && (
           <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
-            {colorLabel(item)}
+            <ColorLabel image={item} />
           </span>
         )}
       </button>
@@ -881,7 +881,7 @@ function ImageCardNatural({
         )}
         {item.gradePercent != null && (
           <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-4 items-center rounded bg-surface/95 px-1 text-[10px] font-semibold tabular-nums text-accent ring-1 ring-line">
-            {colorLabel(item)}
+            <ColorLabel image={item} />
           </span>
         )}
       </button>

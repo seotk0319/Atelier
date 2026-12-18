@@ -1,4 +1,6 @@
-import { initialFilterValues } from '../src/renderer/src/stores/color-grade-store'
+import { fixtureStep } from './color-fixture'
+import { applyColorSteps, basicPreset, type ColorPreset } from '../src/shared/color-preset'
+import { presetHash } from '../src/main/images/color-presets'
 import { colorGrade } from '../src/shared/color-grade'
 import { colorMatch, measureColorMatch } from '../src/shared/color-match'
 import type Database from 'better-sqlite3'
@@ -25,6 +27,7 @@ import { metadataFromPng } from '../src/main/images/metadata'
 import { countWorkspace } from '../src/main/backup/recovery'
 import { sqliteShim } from './fixtures/sqlite-shim'
 
+const custom: ColorPreset = { ...basicPreset, id: 'test', name: '시험', steps: [fixtureStep] }
 let raw: DatabaseSync
 let root = ''
 let scenesDir = ''
@@ -196,102 +199,108 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it.each(['grade', 'match'] as const)(
-    '일괄 %s 적용과 해제는 다른 필터의 그림별 세기를 유지한다',
-    async (entry) => {
-      const { applyColorGradeBatch } = await import('../src/main/images/color-grade-service')
+  it('일괄 적용은 선택한 프리셋과 세기로 모두 바꾼다', async () => {
+    const { applyColorGradeBatch, colorPresets } =
+      await import('../src/main/images/color-grade-service')
+    colorPresets().import(JSON.stringify(custom))
+    const { png } = await makeSyntheticPngWithMetadata()
+    const filePaths = [20, 70].map((n) => join(imagesDir, 'bulk-' + n + '.png'))
+    for (const filePath of filePaths) {
+      insertImageRow({ filePath, bytes: png })
+      await gradeImageFile(shim(), env(), filePath, 40)
+    }
+    const run = (percent: number): ReturnType<typeof applyColorGradeBatch> =>
+      applyColorGradeBatch({
+        filePaths,
+        percent,
+        presetId: custom.id,
+        jobId: 'bulk',
+        onProgress: vi.fn(),
+        onImageUpdated: vi.fn(),
+        getBusySceneIds: () => new Set()
+      })
+    expect(await run(80)).toMatchObject({ applied: 2 })
+    for (const path of filePaths)
+      expect(readFileSync(path)).toEqual(
+        await gradeImageBuffer(png, '.png', { percent: 80, preset: custom })
+      )
+    expect(await run(0)).toMatchObject({ applied: 2 })
+    for (const path of filePaths) expect(readFileSync(path)).toEqual(png)
+  })
+
+  it.each([null, 'basic', 'custom'])(
+    '저장 설정 %s · 기본 30과 파일 선택, 이전 설정 무시',
+    async (selection) => {
+      const { setSetting } = await import('../src/main/db/settings')
+      const { applyPostGenerationGradeForSaved, colorPresets } =
+        await import('../src/main/images/color-grade-service')
       const { png } = await makeSyntheticPngWithMetadata()
-      const stored = [20, 70]
-      const filePaths = stored.map((n) => join(imagesDir, 'bulk-' + entry + n + '.png'))
-      for (const [i, path] of filePaths.entries()) {
-        insertImageRow({ filePath: path, bytes: png })
-        await gradeImageFile(
-          shim(),
-          env(),
-          path,
-          entry === 'grade' ? 0 : stored[i],
-          entry === 'match' ? 0 : stored[i]
-        )
-      }
-      const run = (value: number): ReturnType<typeof applyColorGradeBatch> =>
-        applyColorGradeBatch({
-          filePaths,
-          jobId: 'test-' + entry,
-          ...(entry === 'grade' ? { gradePercent: value } : { matchPercent: value }),
-          onProgress: vi.fn(),
-          onImageUpdated: vi.fn(),
-          getBusySceneIds: () => new Set()
+      const filePath = join(imagesDir, 'auto-' + selection + '.png')
+      const imageId = insertImageRow({ filePath, bytes: png })
+      setSetting('color_grade_auto', '1')
+      setSetting('color_grade_percent', '30')
+      setSetting('color_match_auto', '1')
+      setSetting('color_match_percent', '100')
+      if (selection) setSetting('color_preset', selection)
+      else raw.prepare("DELETE FROM settings WHERE key='color_preset'").run()
+      const preset = selection === 'custom' ? { ...custom, id: selection } : basicPreset
+      if (selection === 'custom') colorPresets().import(JSON.stringify(preset))
+      expect(
+        await applyPostGenerationGradeForSaved({
+          filePath,
+          imageId,
+          hasSource: false,
+          onPresetMissing: () => {
+            throw new Error('잘못된 경고')
+          }
         })
-      for (const value of [50, 0]) {
-        expect(await run(value)).toMatchObject({ applied: 2, failed: 0 })
-        expect(await run(value)).toMatchObject({ skippedUnchanged: 2 })
-        for (const [i, path] of filePaths.entries()) {
-          const pair =
-            entry === 'grade'
-              ? { gradePercent: value, matchPercent: stored[i] }
-              : { gradePercent: stored[i], matchPercent: value }
-          expect(getImageGradeInfo(shim(), path, () => false)).toMatchObject(pair)
-          const expected = await gradeImageBuffer(png, '.png', pair)
-          expect(readFileSync(path).equals(expected)).toBe(true)
-        }
-      }
+      ).toMatchObject({ gradePercent: 30, presetId: preset.id })
+      expect(readFileSync(filePath)).toEqual(
+        await gradeImageBuffer(png, '.png', { percent: 30, preset })
+      )
     }
   )
-
-  it('생략한 세기는 저장값을 따르고 기록이 없을 때만 0이다', async () => {
+  it('없는 파일과 잘못된 파일은 자동 적용 없이 원본을 유지하고 세션에서 한 번만 알린다', async () => {
+    const { setSetting } = await import('../src/main/db/settings')
+    const { applyPostGenerationGradeForSaved, colorPresets } =
+      await import('../src/main/images/color-grade-service')
     const { png } = await makeSyntheticPngWithMetadata()
-    const path = join(imagesDir, 'omitted.png')
-    insertImageRow({ filePath: path, bytes: png })
-    expect(await gradeImageFile(shim(), env(), path)).toMatchObject({ reason: 'unchanged' })
-    expect(await gradeImageFile(shim(), env(), path, undefined, 80)).toMatchObject({
-      gradePercent: 0,
-      matchPercent: 80
-    })
-    expect(await gradeImageFile(shim(), env(), path, 30)).toMatchObject({
-      gradePercent: 30,
-      matchPercent: 80
-    })
-    expect(await gradeImageFile(shim(), env(), path)).toMatchObject({ reason: 'unchanged' })
-    expect(await gradeImageFile(shim(), env(), path, undefined, 0)).toMatchObject({
-      gradePercent: 30,
-      matchPercent: 0
-    })
-    await gradeImageFile(shim(), env(), path, 0)
-    expect(readFileSync(path).equals(png)).toBe(true)
+    const onPresetMissing = vi.fn()
+    setSetting('color_grade_auto', '1')
+    setSetting('color_grade_percent', '30')
+    const catalog = colorPresets()
+    const path = join(catalog.folder, 'invalid.json')
+    mkdirSync(catalog.folder, { recursive: true })
+    writeFileSync(path, JSON.stringify({ ...custom, id: 'invalid', steps: [{ type: 'bad' }] }))
+    catalog.reload()
+    for (const selection of ['missing', 'invalid']) {
+      setSetting('color_preset', selection)
+      const filePath = join(imagesDir, selection + '.png')
+      const imageId = insertImageRow({ filePath, bytes: png })
+      expect(
+        await applyPostGenerationGradeForSaved({
+          filePath,
+          imageId,
+          hasSource: false,
+          onPresetMissing
+        })
+      ).toMatchObject({ gradePercent: null, presetId: null })
+      expect(readFileSync(filePath)).toEqual(png)
+      expect(onPresetMissing).toHaveBeenCalledTimes(1)
+      expect(
+        raw.prepare('SELECT percent FROM image_grades WHERE image_id=?').get(imageId)
+      ).toBeUndefined()
+    }
   })
-
-  it('단일 진입 시 선택한 필터가 0이거나 없을 때만 기본값을 채운다', () => {
-    expect(initialFilterValues('match', { gradePercent: 40, matchPercent: 0 }, '60', '70')).toEqual(
-      { gradePercent: 40, matchPercent: 70 }
-    )
-    expect(initialFilterValues('grade', { gradePercent: 0, matchPercent: 30 }, '60', '70')).toEqual(
-      { gradePercent: 60, matchPercent: 30 }
-    )
-    const both = { gradePercent: 30, matchPercent: 80 }
-    for (const entry of ['grade', 'match'] as const)
-      expect(initialFilterValues(entry, both, '60', '70')).toEqual(both)
-    expect(
-      initialFilterValues('match', { gradePercent: null, matchPercent: null }, null, null)
-    ).toEqual({ gradePercent: 0, matchPercent: 100 })
-    expect(initialFilterValues('grade', null, null, null)).toEqual({
-      gradePercent: 40,
-      matchPercent: 0
-    })
-    expect(initialFilterValues('match', null, '60', '0')).toEqual({
-      gradePercent: 0,
-      matchPercent: 0
-    })
-  })
-
   it('회전 EXIF가 있는 JPEG의 출력 크기가 맞추기 세기와 무관하다', async () => {
     const jpeg = await sharp(makePatternRgba(), { raw: { width: W, height: H, channels: 4 } })
       .withMetadata({ orientation: 6 })
       .jpeg()
       .toBuffer()
     expect((await sharp(jpeg).metadata()).orientation).toBe(6)
-    for (const gradePercent of [0, 40])
-      for (const matchPercent of [0, 100]) {
-        const buf = await gradeImageBuffer(jpeg, '.jpg', { gradePercent, matchPercent })
+    for (const preset of [custom, basicPreset])
+      for (const percent of [0, 100]) {
+        const buf = await gradeImageBuffer(jpeg, '.jpg', { percent, preset })
         expect(await sharp(buf).metadata()).toMatchObject({ width: W, height: H })
       }
   })
@@ -307,13 +316,22 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
     const stats = measureColorMatch(sample, 3)
     const file = join(imagesDir, 'large.png')
     insertImageRow({ filePath: file, bytes: png })
-    const basic = await readPreviewSource(shim(), env(), file, 120)
-    expect(basic.matchStats).toBeNull()
-    const preview = await readPreviewSource(shim(), env(), file, 120, true)
-    expect(preview.base64).toBe(basic.base64)
+    const preview = await readPreviewSource(shim(), env(), file, 120)
+    expect(preview.width).toBe(120)
+    const small = await sharp(Buffer.from(preview.base64, 'base64')).ensureAlpha().raw().toBuffer()
     expect(preview.matchStats).toEqual(stats)
-    const result = await gradeImageBuffer(png, '.png', { gradePercent: 0, matchPercent: 100 })
-    expect((await sharp(result).raw().toBuffer()).equals(colorMatch(rgb, 3, 100, stats))).toBe(true)
+    expect(preview.matchStats).not.toEqual(measureColorMatch(small, 4))
+    for (const percent of [30, 100]) {
+      expect(
+        Buffer.from(applyColorSteps(small, 4, custom, percent, preview.matchStats)).equals(
+          colorMatch(small, 4, percent, stats, fixtureStep)
+        )
+      ).toBe(true)
+    }
+    const result = await gradeImageBuffer(png, '.png', { percent: 100, preset: custom })
+    expect(
+      (await sharp(result).raw().toBuffer()).equals(colorMatch(rgb, 3, 100, stats, fixtureStep))
+    ).toBe(true)
   })
 
   it('기존 보정 표에 맞추기 열을 한 번만 추가하고 기존 값과 DB 판을 보존한다', () => {
@@ -325,9 +343,13 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
       const conn = sqliteShim(() => db)
       ensureImageGradesTable(conn)
       ensureImageGradesTable(conn)
-      expect(db.prepare('SELECT percent,match_percent FROM image_grades').get()).toMatchObject({
+      expect(
+        db.prepare('SELECT percent,match_percent,preset_id,preset_hash FROM image_grades').get()
+      ).toMatchObject({
         percent: 40,
-        match_percent: 0
+        match_percent: 0,
+        preset_id: null,
+        preset_hash: null
       })
       expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 24 })
     } finally {
@@ -335,62 +357,70 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
     }
   })
 
-  it.each([
-    [0, 100],
-    [40, 0],
-    [40, 100],
-    [0, 0]
-  ])('보정 %i, 맞추기 %i 순서와 PNG 메타데이터', async (gradePercent, matchPercent) => {
+  it.each([0, 30, 100])('기본과 다단계 %i의 화소와 메타데이터', async (percent) => {
     const { png, rgba } = await makeSyntheticPngWithMetadata()
-    const result = await gradeImageBuffer(png, '.png', { gradePercent, matchPercent })
-    const matched = colorMatch(rgba, 4, matchPercent, measureColorMatch(rgba, 4))
-    const expected = colorGrade(matched, 4, gradePercent)
-    expect((await sharp(result).raw().toBuffer()).equals(expected)).toBe(true)
-    expect(extractPngTextChunks(result)).toEqual(extractPngTextChunks(png))
-    if (!gradePercent && !matchPercent) expect(result.equals(png)).toBe(true)
-  })
-
-  it('두 값이 모두 같을 때만 건너뛰고 변경·미리보기·복원은 보관 원본을 사용한다', async () => {
-    const { png } = await makeSyntheticPngWithMetadata()
-    const file = join(imagesDir, 'match.png')
-    const id = insertImageRow({ filePath: file, bytes: png })
-    for (const [gradePercent, matchPercent] of [
-      [0, 100],
-      [40, 100],
-      [40, 60],
-      [0, 60]
+    for (const preset of [
+      basicPreset,
+      custom,
+      { ...custom, steps: [...custom.steps, ...basicPreset.steps] }
     ]) {
-      expect(await gradeImageFile(shim(), env(), file, gradePercent, matchPercent)).toMatchObject({
+      const result = await gradeImageBuffer(png, '.png', { percent, preset })
+      let expected: Uint8Array = rgba
+      for (const step of preset.steps)
+        expected =
+          step.type === 'grade'
+            ? colorGrade(expected, 4, percent)
+            : colorMatch(expected, 4, percent, measureColorMatch(expected, 4), fixtureStep)
+      expect((await sharp(result).raw().toBuffer()).equals(expected)).toBe(true)
+      expect(extractPngTextChunks(result)).toEqual(extractPngTextChunks(png))
+      if (!percent) expect(result).toEqual(png)
+    }
+  })
+  it('ID나 단계 변경 시 원본에서 다시 계산하고 같으면 건너뛴다', async () => {
+    const { png } = await makeSyntheticPngWithMetadata()
+    const filePath = join(imagesDir, 'changes.png')
+    insertImageRow({ filePath, bytes: png })
+    for (const preset of [basicPreset, { ...basicPreset, id: custom.id }, custom]) {
+      expect(await gradeImageFile(shim(), env(), filePath, 70, preset)).toMatchObject({
         status: 'applied',
-        gradePercent,
-        matchPercent
+        presetId: preset.id
       })
-      const expected = await gradeImageBuffer(png, '.png', { gradePercent, matchPercent })
-      expect(readFileSync(file).equals(expected)).toBe(true)
-      expect(await gradeImageFile(shim(), env(), file, gradePercent, matchPercent)).toEqual({
-        status: 'skipped',
+      expect(readFileSync(filePath)).toEqual(
+        await gradeImageBuffer(png, '.png', { percent: 70, preset })
+      )
+      expect(await gradeImageFile(shim(), env(), filePath, 70, preset)).toMatchObject({
         reason: 'unchanged'
       })
     }
-    const preview = await readPreviewSource(shim(), env(), file)
-    expect(preview).toMatchObject({
-      gradePercent: 0,
-      matchPercent: 60,
-      matchStats: measureColorMatch(await sharp(png).raw().toBuffer(), 4)
-    })
-    rmSync(file)
-    expect(await gradeImageFile(shim(), env(), file, 0, 60)).toMatchObject({ status: 'applied' })
-    expect(await gradeImageFile(shim(), env(), file, 0, 0)).toMatchObject({
-      status: 'applied',
-      matchPercent: null,
-      gradePercent: null
-    })
-    expect(readFileSync(file).equals(png)).toBe(true)
-    expect(raw.prepare('SELECT 1 FROM image_grades WHERE image_id=?').get(id)).toBeUndefined()
   })
-
-  it.each([0, 40])(
-    '자동 맞추기와 보정 %i를 상속하고 자식 파일에는 다시 적용하지 않는다',
+  it.each([0, 60])(
+    '기존 맞추기 %i 기록은 재적용하고 기본은 같은 세기에서 건너뛴다',
+    async (match) => {
+      const { png } = await makeSyntheticPngWithMetadata()
+      const filePath = join(imagesDir, 'legacy-' + match + '.png')
+      const id = insertImageRow({ filePath, bytes: png })
+      await gradeImageFile(shim(), env(), filePath, 30)
+      raw
+        .prepare(
+          'UPDATE image_grades SET percent=?,match_percent=?,preset_id=NULL,preset_hash=NULL WHERE image_id=?'
+        )
+        .run(match ? 0 : 30, match, id)
+      expect(getImageGradeInfo(shim(), filePath, () => false)).toMatchObject({
+        gradePercent: match || 30,
+        presetId: match ? null : 'basic'
+      })
+      expect(await gradeImageFile(shim(), env(), filePath, match || 30)).toMatchObject(
+        match
+          ? { status: 'applied', presetId: 'basic' }
+          : { status: 'skipped', reason: 'unchanged' }
+      )
+      expect(readFileSync(filePath)).toEqual(
+        await gradeImageBuffer(png, '.png', { percent: match || 30 })
+      )
+    }
+  )
+  it.each([30, 80])(
+    '자동 프리셋 %i를 상속하고 자식 파일에는 다시 적용하지 않는다',
     async (grade) => {
       const { png } = await makeSyntheticPngWithMetadata()
       const parent = join(imagesDir, 'parent-' + grade + '.png')
@@ -399,9 +429,8 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
         db: shim(),
         env: env(),
         autoEnabled: grade > 0,
-        autoPercent: 40,
-        matchEnabled: true,
-        matchPercent: 80
+        autoPercent: grade,
+        preset: custom
       }
       expect(
         await applyPostGenerationGrade({
@@ -410,7 +439,7 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
           imageId: parentId,
           hasSource: false
         })
-      ).toMatchObject({ gradePercent: grade, matchPercent: 80, gradeHasOriginal: true })
+      ).toMatchObject({ gradePercent: grade, presetId: custom.id, gradeHasOriginal: true })
       const child = join(imagesDir, 'child-' + grade + '.png')
       const childId = insertImageRow({ filePath: child, bytes: png })
       expect(
@@ -420,15 +449,22 @@ describe('색감 보정 파일 처리 (color-grade-file)', () => {
           imageId: childId,
           hasSource: true,
           sourceFilePath: parent,
-          matchPercent: 10
+          preset: basicPreset
         })
-      ).toMatchObject({ gradePercent: grade, matchPercent: 80, gradeHasOriginal: false })
+      ).toMatchObject({ gradePercent: grade, presetId: custom.id, gradeHasOriginal: false })
       expect(readFileSync(child).equals(png)).toBe(true)
       expect(
         raw
-          .prepare('SELECT percent,match_percent,original_path FROM image_grades WHERE image_id=?')
+          .prepare(
+            'SELECT percent,preset_id,preset_hash,original_path FROM image_grades WHERE image_id=?'
+          )
           .get(childId)
-      ).toMatchObject({ percent: grade, match_percent: 80, original_path: null })
+      ).toMatchObject({
+        percent: grade,
+        preset_id: custom.id,
+        preset_hash: presetHash(custom),
+        original_path: null
+      })
     }
   )
 

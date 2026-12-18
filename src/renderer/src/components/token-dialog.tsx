@@ -1,3 +1,4 @@
+import { useColorPresets } from '../stores/color-grade-store'
 import {
   Bot,
   Coins,
@@ -483,16 +484,26 @@ function SaveDirRow({
   )
 }
 
-function ColorFilterRow({ kind }: { kind: 'grade' | 'match' }): React.JSX.Element {
-  const label = kind === 'match' ? '저장할 때 색감 맞추기' : '저장할 때 색감 보정'
-  const autoKey = 'color_' + kind + '_auto'
-  const percentKey = 'color_' + kind + '_percent'
+function ColorFilterRow(): React.JSX.Element {
+  const label = '저장할 때 색감'
+  const autoKey = 'color_grade_auto'
+  const percentKey = 'color_grade_percent'
+  const { presets, errors } = useColorPresets()
+  const [chosen, setChosen] = useState('basic')
+  const missing = !presets.some((p) => p.id === chosen)
+  function choose(id: string): void {
+    setChosen(id)
+    void window.nais.invoke('settings:set', { key: 'color_preset', value: id })
+  }
   const [auto, setAuto] = useState(false)
-  const [percent, setPercent] = useState(kind === 'match' ? 100 : 40)
+  const [percent, setPercent] = useState(40)
   useEffect(() => {
     void window.nais
       .invoke('settings:get', { key: autoKey })
       .then(({ value }) => setAuto(value === '1'))
+    void window.nais
+      .invoke('settings:get', { key: 'color_preset' })
+      .then(({ value }) => setChosen(value ?? 'basic'))
     void window.nais.invoke('settings:get', { key: percentKey }).then(({ value }) => {
       const n = Number(value)
       if (value?.trim() && Number.isFinite(n))
@@ -500,41 +511,86 @@ function ColorFilterRow({ kind }: { kind: 'grade' | 'match' }): React.JSX.Elemen
     })
   }, [autoKey, percentKey])
   return (
-    <Row label={label} hint="새 그림에 자동 적용 · 원본 보관">
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2">
-          <Slider
-            aria-label={label + ' 세기'}
-            min={0}
-            max={100}
-            step={10}
-            value={[percent]}
-            onValueChange={([v]) => {
-              setPercent(v)
+    <>
+      <Row label={label} hint="새 그림에 자동 적용 · 원본 보관">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <Slider
+              aria-label={label + ' 세기'}
+              min={0}
+              max={100}
+              step={10}
+              value={[percent]}
+              onValueChange={([v]) => {
+                setPercent(v)
+                void window.nais.invoke('settings:set', {
+                  key: percentKey,
+                  value: String(v)
+                })
+              }}
+              className="w-28"
+            />
+            <span className="w-10 text-right text-[13px] font-semibold tabular-nums text-ink">
+              {percent}%
+            </span>
+          </div>
+          <Switch
+            aria-label={label}
+            checked={auto}
+            onCheckedChange={(v) => {
+              setAuto(v)
               void window.nais.invoke('settings:set', {
-                key: percentKey,
-                value: String(v)
+                key: autoKey,
+                value: v ? '1' : '0'
               })
             }}
-            className="w-28"
           />
-          <span className="w-10 text-right text-[13px] font-semibold tabular-nums text-ink">
-            {percent}%
-          </span>
         </div>
-        <Switch
-          aria-label={label}
-          checked={auto}
-          onCheckedChange={(v) => {
-            setAuto(v)
-            void window.nais.invoke('settings:set', {
-              key: autoKey,
-              value: v ? '1' : '0'
-            })
-          }}
-        />
-      </div>
-    </Row>
+      </Row>
+      <Row
+        label="프리셋"
+        hint={
+          [...errors, missing ? '선택한 색감 프리셋 없음' : ''].filter(Boolean).join(' · ') ||
+          undefined
+        }
+      >
+        <div className="flex items-center gap-2">
+          <Select value={missing ? '' : chosen} onValueChange={choose}>
+            <SelectTrigger className="w-32" aria-label="색감 프리셋">
+              <SelectValue placeholder="선택 필요" />
+            </SelectTrigger>
+            <SelectContent>
+              {presets.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={async () => {
+              const r = await window.nais.invoke('colorPreset:import', undefined)
+              if (r.error) toast(r.error, 'error')
+              if (r.id) choose(r.id)
+            }}
+          >
+            불러오기
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={async () => {
+              const r = await window.nais.invoke('colorPreset:openFolder', undefined)
+              if (r.error) toast(r.error, 'error')
+            }}
+          >
+            폴더 열기
+          </Button>
+        </div>
+      </Row>
+    </>
   )
 }
 
@@ -586,8 +642,7 @@ function StorageSection(): React.JSX.Element {
             }}
           />
         </Row>
-        <ColorFilterRow kind="match" />
-        <ColorFilterRow kind="grade" />
+        <ColorFilterRow />
         <Row
           label="숙련자 옵션 · 라이브러리 화면"
           hint="기존 갤러리와 중첩 가상 폴더 탐색 화면을 전환"

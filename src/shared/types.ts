@@ -1,6 +1,7 @@
+import type { ColorMatchStats } from './color-match'
 // 메인 프로세스와 렌더러가 공유하는 타입.
 // 규칙: 렌더러는 이 타입들로만 메인과 대화한다 (IPC 계약).
-import type { ColorMatchStats } from './color-match'
+import type { PresetList } from './color-preset'
 import type {
   InboxConnectResult,
   InboxQuery,
@@ -297,9 +298,9 @@ export interface HistoryItem {
   createdAt: string
   /** 실제 파일 경로와 무관한 라이브러리 가상 폴더 소속 */
   virtualFolderId: number | null
-  /** 보정·맞추기 세기(0~100), 처리 기록이 없으면 둘 다 null */
+  /** 색감 세기(0~100). 기존 맞추기 기록은 프리셋 ID만 null */
   gradePercent: number | null
-  matchPercent: number | null
+  presetId: string | null
   /** 색감 보정 원본 보관본이 있어 되돌리기·원본 비교가 가능한지 */
   gradeHasOriginal?: boolean
 }
@@ -479,9 +480,9 @@ export interface SceneImage {
   thumbnail: string
   seed: number | null
   favorite: boolean
-  /** 보정·맞추기 세기(0~100), 처리 기록이 없으면 둘 다 null */
+  /** 색감 세기(0~100). 기존 맞추기 기록은 프리셋 ID만 null */
   gradePercent: number | null
-  matchPercent: number | null
+  presetId: string | null
   /** 색감 보정 원본 보관본이 있어 되돌리기·원본 비교가 가능한지 */
   gradeHasOriginal?: boolean
 }
@@ -493,7 +494,7 @@ export interface ColorGradeTarget {
   sceneId: number | null
   favorite: boolean
   gradePercent: number | null
-  matchPercent: number | null
+  presetId: string | null
   hasOriginal: boolean
   censored: boolean
 }
@@ -761,7 +762,9 @@ export interface IpcInvokeMap {
     req: void
     res: { canceled: true } | { canceled: false; folderPath: string; filePaths: string[] }
   }
-  /** 색감 보정: 한 장 상태 조회 */
+  'colorPreset:list': { req: void; res: PresetList }
+  'colorPreset:openFolder': { req: void; res: { error?: string } }
+  'colorPreset:import': { req: void; res: { id?: string; error?: string } }
   'colorGrade:info': {
     req: { filePath: string }
     res:
@@ -770,7 +773,7 @@ export interface IpcInvokeMap {
           filePath: string
           sceneId: number | null
           gradePercent: number | null
-          matchPercent: number | null
+          presetId: string | null
           hasOriginal: boolean
           censored: boolean
         }
@@ -778,7 +781,7 @@ export interface IpcInvokeMap {
   }
   /** 색감 보정: 미리보기용 원본 축소 PNG(base64) */
   'colorGrade:previewSource': {
-    req: { filePath: string; maxSide?: number; needMatchStats?: boolean }
+    req: { filePath: string; maxSide?: number }
     res:
       | {
           base64: string
@@ -786,7 +789,7 @@ export interface IpcInvokeMap {
           width: number
           height: number
           gradePercent: number | null
-          matchPercent: number | null
+          presetId: string | null
           hasOriginal: boolean
           censored: boolean
         }
@@ -797,9 +800,9 @@ export interface IpcInvokeMap {
     req: { sceneIds: number[] }
     res: { all: ColorGradeTarget[]; favorites: ColorGradeTarget[]; busySceneIds: number[] }
   }
-  /** 색감 보정: 생략한 필터는 그림별 저장값 유지, 둘 다 0이면 원본 복원 */
+  /** 색감 보정: 프리셋 세기 0이면 원본 복원 */
   'colorGrade:apply': {
-    req: { filePaths: string[]; gradePercent?: number; matchPercent?: number; jobId: string }
+    req: { filePaths: string[]; percent: number; presetId: string; jobId: string }
     res: ColorGradeBatchResult
   }
   /** 색감 보정: 진행 중인 일괄 작업 중단 */
@@ -1132,10 +1135,11 @@ export interface IpcEventMap {
     thumbnail: string
     revision: number
     gradePercent?: number | null
-    matchPercent?: number | null
+    presetId?: string | null
     gradeHasOriginal?: boolean
   }
-  /** 색감 보정 일괄 진행 상황 */
+  'colorPreset:autoSkipped': Record<string, never>
+  'colorPreset:changed': PresetList
   'colorGrade:progress': ColorGradeProgress
   /** 씬에 새 이미지가 생성됨 (목록/상세 갱신). filePath로 카드 즉시 낙관적 갱신 */
   'scenes:changed': { sceneId: number; filePath: string }

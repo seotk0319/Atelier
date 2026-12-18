@@ -208,6 +208,7 @@ import { searchTags } from './tags'
 import { imagesRoot, libraryRoot, sceneDir, scenePresetDir, scenesRoot } from './images/storage'
 import { GRADE_ORIGINALS_DIR } from './images/color-grade-file'
 import {
+  colorPresets,
   applyColorGradeBatch,
   cancelColorGradeJob,
   collectTargetsForScenes,
@@ -1290,6 +1291,39 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
     return busy
   }
 
+  const colors = colorPresets()
+  const notifyColors = (): void => broadcast('colorPreset:changed', colors.list())
+  const stopColors = colors.listen(notifyColors)
+  app.once('will-quit', stopColors)
+  handle('colorPreset:list', () => colors.list())
+  handle('colorPreset:openFolder', async () => ({ error: await shell.openPath(colors.folder) }))
+  handle('colorPreset:import', async () => {
+    try {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      const result = await dialog.showOpenDialog(win, {
+        properties: ['openFile'],
+        filters: [{ name: '색감 프리셋', extensions: ['json'] }]
+      })
+      if (result.canceled || !result.filePaths.length) return {}
+      const json = readFileSync(result.filePaths[0], 'utf8')
+      let imported = colors.import(json)
+      if (!imported) {
+        const answer = await dialog.showMessageBox(win, {
+          type: 'question',
+          message: '같은 ID의 색감 프리셋을 교체할까요?',
+          buttons: ['취소', '교체'],
+          defaultId: 0,
+          cancelId: 0
+        })
+        if (answer.response !== 1) return {}
+        imported = colors.import(json, true)
+      }
+      notifyColors()
+      return { id: imported?.id }
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : '색감 프리셋 불러오기 실패' }
+    }
+  })
   handle('colorGrade:info', ({ filePath }) => {
     const info = getImageGradeInfoForPath(filePath)
     if (!info) return { error: '앱에 등록된 이미지 파일이 아닙니다' }
@@ -1298,15 +1332,15 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
       filePath: info.filePath,
       sceneId: info.sceneId,
       gradePercent: info.gradePercent,
-      matchPercent: info.matchPercent,
+      presetId: info.presetId,
       hasOriginal: info.hasOriginal,
       censored: info.censored
     }
   })
 
-  handle('colorGrade:previewSource', async ({ filePath, maxSide, needMatchStats }) => {
+  handle('colorGrade:previewSource', async ({ filePath, maxSide }) => {
     try {
-      return await readColorGradePreviewSource(filePath, maxSide, needMatchStats)
+      return await readColorGradePreviewSource(filePath, maxSide)
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) }
     }
@@ -1316,12 +1350,12 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
     collectTargetsForScenes(sceneIds, busySceneIdSet())
   )
 
-  handle('colorGrade:apply', async ({ filePaths, gradePercent, matchPercent, jobId }) =>
+  handle('colorGrade:apply', async ({ filePaths, percent, presetId, jobId }) =>
     applyColorGradeBatch({
       jobId,
       filePaths,
-      gradePercent,
-      matchPercent,
+      percent,
+      presetId,
       getBusySceneIds: busySceneIdSet,
       onImageUpdated: (outcome) => {
         broadcast('images:updated', {
@@ -1329,7 +1363,7 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
           thumbnail: outcome.thumbnail,
           revision: outcome.revision,
           gradePercent: outcome.gradePercent,
-          matchPercent: outcome.matchPercent,
+          presetId: outcome.presetId,
           gradeHasOriginal: outcome.hasOriginal
         })
         if (outcome.sceneId != null) {

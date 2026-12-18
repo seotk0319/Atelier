@@ -1,3 +1,4 @@
+import { fixtureStep } from './color-fixture'
 import { describe, it, expect } from 'vitest'
 import { colorMatch, measureColorMatch } from '../src/shared/color-match'
 
@@ -25,7 +26,7 @@ const fixtures = [
 ]
 
 function transform(data: Uint8Array, percent = 100): Uint8Array {
-  return colorMatch(data, 4, percent, measureColorMatch(data, 4))
+  return colorMatch(data, 4, percent, measureColorMatch(data, 4), fixtureStep)
 }
 
 // 단색 패치의 색상각과 채도를 별도로 계산한다.

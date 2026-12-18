@@ -1,26 +1,46 @@
 import { ChevronLeft, ChevronRight, Loader2, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { colorMatch, type ColorMatchStats } from '@shared/color-match'
-import { colorGrade, lumaP1 } from '@shared/color-grade'
+import { lumaP1 } from '@shared/color-grade'
+import type { ColorMatchStats } from '@shared/color-match'
+import { applyColorSteps, selectedPresetId } from '@shared/color-preset'
+import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from './ui/select'
 import type { ColorGradeBatchResult, ColorGradeProgress, ColorGradeTarget } from '@shared/types'
 import { cn } from '../lib/utils'
-import { initialFilterValues, useColorGradeStore } from '../stores/color-grade-store'
+import {
+  initialColor,
+  colorLabel,
+  useColorPresets,
+  useColorGradeStore
+} from '../stores/color-grade-store'
 import { useScenesStore } from '../stores/scenes-store'
 import { toast } from '../stores/toast-store'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 import { Slider } from './ui/slider'
 
-interface DecodedSource {
-  filePath: string
+interface PreviewSource {
   imageData: ImageData
   matchStats: ColorMatchStats | null
-  hasOriginal: boolean
   p1: number
+  hasOriginal: boolean
+}
+interface DecodedSource extends PreviewSource {
+  preview: ImageData
+}
+async function loadSource(filePath: string): Promise<PreviewSource> {
+  const res = await window.nais.invoke('colorGrade:previewSource', { filePath, maxSide: 960 })
+  if ('error' in res) throw new Error(res.error)
+  const imageData = await decodePngBase64(res.base64)
+  return {
+    imageData,
+    p1: lumaP1(imageData.data, 4),
+    matchStats: res.matchStats,
+    hasOriginal: res.hasOriginal
+  }
 }
 
 interface PreviewState {
-  filePath: string
+  request: string
   decoded: DecodedSource | null
   error: string | null
 }
@@ -28,14 +48,6 @@ interface PreviewState {
 function fileNameOf(filePath: string): string {
   const parts = filePath.split(/[\\/]/)
   return parts[parts.length - 1] || filePath
-}
-
-function filterLabel(grade: number, match: number): string {
-  return (
-    [match > 0 ? '맞추기 ' + match + '%' : '', grade > 0 ? '보정 ' + grade + '%' : '']
-      .filter(Boolean)
-      .join(' · ') || '원본'
-  )
 }
 
 function formatBatchResult(result: ColorGradeBatchResult, revert: boolean): string {
@@ -80,6 +92,21 @@ export function ColorGradeDialog(): React.JSX.Element | null {
   const openSeq = useColorGradeStore((s) => s.openSeq)
   const close = useColorGradeStore((s) => s.close)
 
+  useEffect(() => {
+    let alive = true
+    const offWarning = window.nais.on('colorPreset:autoSkipped', () =>
+      toast('색감 프리셋을 읽지 못해 적용하지 않았어요', 'error')
+    )
+    const off = window.nais.on('colorPreset:changed', (list) => useColorPresets.setState(list))
+    void window.nais.invoke('colorPreset:list', undefined).then((list) => {
+      if (alive) useColorPresets.setState(list)
+    })
+    return () => {
+      alive = false
+      offWarning()
+      off()
+    }
+  }, [])
   if (!mode) return null
   return (
     <ColorGradeDialogBody
@@ -109,14 +136,17 @@ function ColorGradeDialogBody({
   const [busySceneIds, setBusySceneIds] = useState<number[]>([])
   const [scope, setScope] = useState<'favorites' | 'all'>('favorites')
   const [index, setIndex] = useState(0)
-  const entry = useColorGradeStore((s) => s.entry)
-  const [gradeInput, setPercent] = useState(40)
-  const [matchInput, setMatchPercent] = useState(0)
-  const editGrade = mode === 'single' || entry === 'grade'
-  const editMatch = mode === 'single' || entry === 'match'
-  const restore = gradeInput === 0 && matchInput === 0
+  const presets = useColorPresets((s) => s.presets)
+  const [chosen, setChosen] = useState('basic')
+  const presetId = selectedPresetId(presets, chosen)
+  const [percent, setPercent] = useState(40)
+  const restore = percent === 0
+  const label = (value: number): string =>
+    value === 0 ? '원본' : colorLabel({ gradePercent: value, presetId }, presets) + '%'
   const [viewMode, setViewMode] = useState<'pair' | 'one'>('pair')
   const [holdingPath, setHoldingPath] = useState<string | null>(null)
+  const cache = useRef(new Map<string, Promise<PreviewSource>>())
+  const sequence = useRef(0)
   const [previewState, setPreviewState] = useState<PreviewState | null>(null)
 
   const [running, setRunning] = useState(false)
@@ -134,41 +164,35 @@ function ColorGradeDialogBody({
   const active = targets[safeIndex] ?? null
   const activePath = active?.filePath ?? null
 
-  // 미리보기에는 선택된 그림의 다른 필터를 반영하고, 저장할 때는 DB에서 다시 읽는다.
-  const percent = editGrade ? gradeInput : (active?.gradePercent ?? 0)
-  const matchPercent = editMatch ? matchInput : (active?.matchPercent ?? 0)
-  const needMatchStats = entry === 'match' || matchPercent > 0 || (active?.matchPercent ?? 0) > 0
-  const previewOriginal = percent === 0 && matchPercent === 0
+  const previewOriginal = restore
   const holdingOriginal = activePath != null && holdingPath === activePath
-  const isCurrentPreview = activePath != null && previewState?.filePath === activePath
+  // 같은 파일도 프리셋 내용이나 세기가 바뀌면 새 결과를 기다린다.
+  const preset = presets.find((p) => p.id === presetId)!
+  const request = JSON.stringify([activePath, preset, percent])
+  const isCurrentPreview = activePath != null && previewState?.request === request
   const previewLoading = activePath != null && !isCurrentPreview
   const decoded = isCurrentPreview ? previewState.decoded : null
   const previewError = isCurrentPreview ? previewState.error : null
 
   const revertibleTargets = useMemo(
-    () =>
-      targets.filter(
-        (t) =>
-          t.hasOriginal &&
-          !t.censored &&
-          ((editGrade && (t.gradePercent ?? 0) > 0) || (editMatch && (t.matchPercent ?? 0) > 0))
-      ),
-    [targets, editGrade, editMatch]
+    () => targets.filter((t) => t.hasOriginal && !t.censored && (t.gradePercent ?? 0) > 0),
+    [targets]
   )
 
   // 창이 열릴 때 대상 목록과 기본 세기 불러오기
   useEffect(() => {
     let alive = true
     void (async () => {
-      const [setting, matchSetting] = await Promise.all([
+      const [setting, selection, catalog] = await Promise.all([
         window.nais.invoke('settings:get', { key: 'color_grade_percent' }),
-        window.nais.invoke('settings:get', { key: 'color_match_percent' })
+        window.nais.invoke('settings:get', { key: 'color_preset' }),
+        window.nais.invoke('colorPreset:list', undefined)
       ])
       if (!alive) return
       function initSliders(stored: ColorGradeTarget | null): void {
-        const values = initialFilterValues(entry, stored, setting.value, matchSetting.value)
-        setPercent(values.gradePercent)
-        setMatchPercent(values.matchPercent)
+        const initial = initialColor(stored, catalog.presets, selection.value, setting.value)
+        setPercent(initial.percent)
+        setChosen(initial.presetId)
       }
 
       if (mode === 'single' && singlePath) {
@@ -185,7 +209,7 @@ function ColorGradeDialogBody({
           sceneId: info.sceneId,
           favorite: false,
           gradePercent: info.gradePercent,
-          matchPercent: info.matchPercent,
+          presetId: info.presetId,
           hasOriginal: info.hasOriginal,
           censored: info.censored
         }
@@ -208,53 +232,62 @@ function ColorGradeDialogBody({
     return () => {
       alive = false
     }
-  }, [mode, singlePath, sceneIds, close, entry])
+  }, [mode, singlePath, sceneIds, close])
 
-  // 현재 대상의 원본 축소 PNG 읽기 및 lumaP1 캐시
+  // 창을 닫으면 축소 원본과 통계 캐시도 해제된다. 읽는 중인 요청도 공유한다.
   useEffect(() => {
     if (!activePath) return
-    let alive = true
-    void window.nais
-      .invoke('colorGrade:previewSource', { filePath: activePath, maxSide: 960, needMatchStats })
-      .then(async (res) => {
-        if (!alive) return
-        if ('error' in res) {
-          setPreviewState({ filePath: activePath, decoded: null, error: res.error })
-          return
-        }
-        const imageData = await decodePngBase64(res.base64)
-        if (!alive) return
-        const p1 = lumaP1(imageData.data, 4)
-        setPreviewState({
-          filePath: activePath,
-          decoded: {
-            filePath: activePath,
-            imageData,
-            p1,
-            matchStats: res.matchStats,
-            hasOriginal: res.hasOriginal
-          },
-          error: null
-        })
-      })
-      .catch((err) => {
-        if (!alive) return
-        setPreviewState({
-          filePath: activePath,
-          decoded: null,
-          error: err instanceof Error ? err.message : '미리보기 실패'
-        })
-      })
-
-    return () => {
-      alive = false
+    const id = ++sequence.current
+    const sources = cache.current
+    let pending = sources.get(activePath)
+    if (!pending) {
+      pending = loadSource(activePath)
+      sources.set(activePath, pending)
+      void pending.catch(() => sources.delete(activePath))
     }
-  }, [activePath, needMatchStats])
+    const source = pending
+    const timer = setTimeout(() => {
+      void source
+        .then((original) => {
+          if (id !== sequence.current) return
+          const { imageData, matchStats, p1 } = original
+          let preview = imageData
+          if (original.hasOriginal && percent > 0) {
+            const pixels = applyColorSteps(
+              new Uint8Array(imageData.data.buffer),
+              4,
+              preset,
+              percent,
+              matchStats,
+              p1
+            )
+            preview = new ImageData(
+              new Uint8ClampedArray(pixels),
+              imageData.width,
+              imageData.height
+            )
+          }
+          setPreviewState({ request, decoded: { ...original, preview }, error: null })
+        })
+        .catch((err) => {
+          if (id === sequence.current)
+            setPreviewState({
+              request,
+              decoded: null,
+              error: err instanceof Error ? err.message : '미리보기 실패'
+            })
+        })
+    }, 50)
+    return () => {
+      sequence.current = id + 1
+      clearTimeout(timer)
+    }
+  }, [activePath, preset, percent, request])
 
   // 캔버스 그리기 (원본 + 보정본)
   useEffect(() => {
     if (!decoded) return
-    const { imageData, p1 } = decoded
+    const { imageData } = decoded
     const w = imageData.width
     const h = imageData.height
 
@@ -278,22 +311,11 @@ function ColorGradeDialogBody({
         if (!decoded.hasOriginal || holdingOriginal || previewOriginal) {
           ctx.putImageData(imageData, 0, 0)
         } else {
-          const matched =
-            matchPercent > 0
-              ? colorMatch(imageData.data, 4, matchPercent, decoded.matchStats)
-              : imageData.data
-          // 맞추기 뒤에는 검정점도 바뀐 화소에서 다시 구한다.
-          const out =
-            percent > 0
-              ? colorGrade(matched, 4, percent, matchPercent > 0 ? undefined : p1)
-              : matched
-          const clamped = new Uint8ClampedArray(out.length)
-          clamped.set(out)
-          ctx.putImageData(new ImageData(clamped, w, h), 0, 0)
+          ctx.putImageData(decoded.preview, 0, 0)
         }
       }
     }
-  }, [decoded, percent, matchPercent, previewOriginal, viewMode, holdingOriginal])
+  }, [decoded, previewOriginal, viewMode, holdingOriginal])
 
   // 누르는 동안 원본 해제 가드
   useEffect(() => {
@@ -314,13 +336,9 @@ function ColorGradeDialogBody({
     })
   }, [])
 
-  async function runApply(
-    applyPercent: number,
-    applyMatch: number,
-    list: ColorGradeTarget[]
-  ): Promise<void> {
+  async function runApply(applyPercent: number, list: ColorGradeTarget[]): Promise<void> {
     if (running || list.length === 0) return
-    const jobId = `cg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const jobId = crypto.randomUUID()
     jobIdRef.current = jobId
     setRunning(true)
     setProgress({
@@ -338,8 +356,8 @@ function ColorGradeDialogBody({
     try {
       const result = await window.nais.invoke('colorGrade:apply', {
         filePaths: list.map((t) => t.filePath),
-        gradePercent: editGrade ? applyPercent : undefined,
-        matchPercent: editMatch ? applyMatch : undefined,
+        percent: applyPercent,
+        presetId,
         jobId
       })
 
@@ -349,13 +367,13 @@ function ColorGradeDialogBody({
         void scenesStore.loadImages(scenesStore.selectedId, true)
       }
 
-      const isRevert = applyPercent === 0 && applyMatch === 0
-      const appliedLabel = filterLabel(applyPercent, applyMatch)
+      const isRevert = applyPercent === 0
+      const appliedLabel = label(applyPercent)
       if (mode === 'single') {
         if (result.applied > 0) {
           toast(isRevert ? '원본으로 되돌렸어요' : `${appliedLabel} 적용했어요`, 'success')
         } else if (result.skippedCensored > 0) {
-          toast('검열된 그림은 색감 보정을 바꿀 수 없어요', 'info')
+          toast('검열된 그림은 색감을 바꿀 수 없어요', 'info')
         } else if (result.skippedNoOriginal > 0) {
           toast('원본이 없는 그림은 보정하거나 되돌릴 수 없어요', 'info')
         } else if (result.skippedBusy > 0) {
@@ -363,7 +381,7 @@ function ColorGradeDialogBody({
         } else if (result.skippedUnchanged > 0) {
           toast(`이미 ${appliedLabel}예요`, 'info')
         } else if (result.failed > 0) {
-          toast('색감 보정에 실패했어요', 'error')
+          toast('색감 적용에 실패했어요', 'error')
         }
       } else {
         toast(
@@ -373,7 +391,7 @@ function ColorGradeDialogBody({
       }
       close()
     } catch (err) {
-      toast(err instanceof Error ? err.message : '색감 보정에 실패했어요', 'error')
+      toast(err instanceof Error ? err.message : '색감 적용에 실패했어요', 'error')
     } finally {
       jobIdRef.current = null
       setRunning(false)
@@ -412,7 +430,7 @@ function ColorGradeDialogBody({
       ? '현재'
       : holdingOriginal || previewOriginal
         ? '원본'
-        : filterLabel(percent, matchPercent)
+        : label(percent)
 
   return (
     <Dialog
@@ -432,7 +450,7 @@ function ColorGradeDialogBody({
       >
         {/* 헤더 */}
         <div className="flex items-center gap-2 border-b border-line px-4 py-3 pr-12">
-          <DialogTitle>{entry === 'match' ? '색감 맞추기' : '색감 보정'}</DialogTitle>
+          <DialogTitle>색감</DialogTitle>
           <DialogDescription className="truncate">
             {mode === 'bulk'
               ? `씬 ${sceneIds.length}개${busySceneIds.length > 0 ? ` · 생성 중 ${busySceneIds.length}개 제외` : ''}`
@@ -485,37 +503,33 @@ function ColorGradeDialogBody({
 
         {/* 세기 슬라이더 */}
         <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5">
-          {[
-            { active: editMatch, label: '색감 맞추기', value: matchPercent, set: setMatchPercent },
-            { active: editGrade, label: '색감 보정', value: percent, set: setPercent }
-          ]
-            .filter((item) => item.active)
-            .map(({ label, value, set }) => (
-              <div key={label} className="flex items-center gap-2">
-                <span className="shrink-0 text-[13px] font-semibold text-ink">{label}</span>
-                <Slider
-                  aria-label={label}
-                  min={0}
-                  max={100}
-                  step={10}
-                  value={[value]}
-                  disabled={running}
-                  onValueChange={([v]) => set(v)}
-                  className="w-40"
-                />
-                <span className="w-11 text-right text-[15px] font-bold tabular-nums text-ink">
-                  {value}%
-                </span>
-              </div>
-            ))}
-          {mode === 'bulk' && (
-            <span className="text-[12px] text-muted">
-              {entry === 'grade' ? '색감 맞추기' : '색감 보정'} · 그림별 기존 세기 유지
-            </span>
-          )}
+          <Select value={presetId} onValueChange={setChosen} disabled={running}>
+            <SelectTrigger aria-label="프리셋" className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {presets.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span>세기</span>
+          <Slider
+            aria-label="세기"
+            min={0}
+            max={100}
+            step={10}
+            value={[percent]}
+            disabled={running}
+            onValueChange={([v]) => setPercent(v)}
+            className="w-40"
+          />
+          <span className="w-11 text-right tabular-nums">{percent}%</span>
           {active?.gradePercent != null && (
             <span className="inline-flex h-5 items-center rounded bg-accent-soft px-1.5 text-[11px] font-semibold tabular-nums text-accent">
-              현재 {filterLabel(active.gradePercent, active.matchPercent ?? 0)}
+              현재 {colorLabel(active, presets)}%
             </span>
           )}
           {active?.censored && (
@@ -687,15 +701,10 @@ function ColorGradeDialogBody({
               disabled={running}
               className="gap-1.5 text-muted hover:text-ink"
               onClick={() =>
-                void runApply(0, 0, mode === 'single' && active ? [active] : revertibleTargets)
+                void runApply(0, mode === 'single' && active ? [active] : revertibleTargets)
               }
             >
-              <RotateCcw size={13} />{' '}
-              {mode === 'single'
-                ? '원본으로 되돌리기'
-                : entry === 'grade'
-                  ? '색감 보정 해제'
-                  : '색감 맞추기 해제'}
+              <RotateCcw size={13} /> 원본으로 되돌리기
             </Button>
           ) : (
             <span className="text-[12px] text-faint">
@@ -722,11 +731,7 @@ function ColorGradeDialogBody({
             variant="accent"
             disabled={running || loadingList || singleBlocked || bulkBlocked}
             onClick={() =>
-              void runApply(
-                gradeInput,
-                matchInput,
-                restore && mode === 'bulk' ? revertibleTargets : targets
-              )
+              void runApply(percent, restore && mode === 'bulk' ? revertibleTargets : targets)
             }
           >
             {applyLabel}

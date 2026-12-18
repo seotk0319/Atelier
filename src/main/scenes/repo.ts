@@ -1,3 +1,4 @@
+import { storedColor } from '../../shared/color-preset'
 import { BrowserWindow, dialog } from 'electron'
 import { readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { isAbsolute, relative } from 'path'
@@ -651,7 +652,7 @@ export function sceneImages(
   const rows = db
     .prepare(
       `SELECT i.id, i.file_path, b.thumbnail, i.seed, i.favorite,
-              g.percent AS grade_percent, g.match_percent, g.original_path AS grade_original_path
+              g.percent, g.match_percent, g.preset_id, g.original_path AS grade_original_path
        FROM images i
        LEFT JOIN image_blobs b ON b.image_id = i.id
        LEFT JOIN image_grades g ON g.image_id = i.id
@@ -664,7 +665,8 @@ export function sceneImages(
     thumbnail: Buffer | null
     seed: number | null
     favorite: number
-    grade_percent: number | null
+    percent: number | null
+    preset_id: string | null
     match_percent: number | null
     grade_original_path: string | null
   }[]
@@ -676,8 +678,7 @@ export function sceneImages(
       thumbnail: r.thumbnail ? r.thumbnail.toString('base64') : '',
       seed: r.seed,
       favorite: r.favorite === 1,
-      gradePercent: r.grade_percent ?? null,
-      matchPercent: r.match_percent ?? null,
+      ...storedColor(r),
       gradeHasOriginal: r.grade_original_path != null
     }))
   }
