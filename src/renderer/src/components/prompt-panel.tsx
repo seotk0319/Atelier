@@ -5,6 +5,7 @@ import {
   Info,
   Layers,
   Minus,
+  MoreHorizontal,
   Plus,
   Puzzle,
   SlidersHorizontal,
@@ -43,6 +44,7 @@ import { CharacterOverlay } from './character-overlay'
 import { FragmentOverlay } from './fragment-overlay'
 import { ParamsDialog } from './params-dialog'
 import { RefOverlay } from './ref-overlay'
+import { ResolutionPicker } from './resolution-picker'
 import { SOURCE_BANNER_HEIGHT, SourceBanner } from './source-banner'
 import { Button } from './ui/button'
 import { EditableCount } from './ui/editable-count'
@@ -265,8 +267,8 @@ export function PromptPanel(): React.JSX.Element {
     const seedText = seedLocked && request.seed >= 0 ? `시드 ${request.seed}` : '시드 무작위'
     if (!isScene) {
       return {
-        // i2i·인페인트는 원본 그림 크기로 보낸다
-        text: `${source?.width ?? request.width} × ${source?.height ?? request.height} · ${steps}스텝${sendsMedium ? ' (절약)' : forcedHigh ? ' (레퍼런스 때문에 일반)' : ''} · ${seedText}`,
+        // 해상도는 아래 해상도 줄에 보인다. i2i·인페인트는 원본 그림 크기로 보내므로 그때만 적는다
+        text: `${source ? `원본 ${source.width} × ${source.height} · ` : ''}${steps}스텝${sendsMedium ? ' (절약)' : forcedHigh ? ' (레퍼런스 때문에 일반)' : ''} · ${seedText}`,
         free: anlas.total === 0,
         cost: anlas.total,
         tip: anlasTooltip(anlas, batchCount)
@@ -596,16 +598,6 @@ export function PromptPanel(): React.JSX.Element {
             투명 배경 <X size={11} />
           </button>
         )}
-        <button
-          className={cn(
-            'shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums',
-            summary.free ? 'bg-good/12 text-good' : 'bg-danger/12 text-danger'
-          )}
-          title={summary.tip}
-          onClick={() => setParamsOpen(true)}
-        >
-          {summary.free ? '무료' : `${summary.cost.toLocaleString()} Anlas`}
-        </button>
       </div>
 
       {/* 옵션 행: 가속 모드 · 태그 약화 · EXIF 제거 (Anlas 소모는 제목 표시줄 오른쪽) */}
@@ -677,27 +669,17 @@ export function PromptPanel(): React.JSX.Element {
         </label>
       </div>
 
-      {/* 요약: 예약 장수와 비용. 아래 생성 단추와 함께 패널 바닥에 붙어 있다 */}
-      <dl className="-mx-4 grid shrink-0 grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 border-t border-line px-4 pt-2.5 text-[12px] text-muted">
-        {isScene && (
-          <>
-            <dt>예약</dt>
-            <dd className="text-right font-semibold tabular-nums text-ink">
-              {sceneReserved.toLocaleString()}장 · 모든 프리셋
-            </dd>
-          </>
-        )}
-        <dt>비용</dt>
-        <dd
-          className={cn(
-            'text-right font-semibold tabular-nums',
-            summary.free ? 'text-good' : 'text-bad'
-          )}
-          title={summary.tip}
-        >
-          {summary.free ? '무료' : `${summary.cost.toLocaleString()} Anlas`}
-        </dd>
-      </dl>
+      {/* 해상도 줄: 기본 세 비율은 바로, 나머지(대형·직접 추가)는 「⋯」 목록.
+          씬 탭은 씬마다 해상도가 따로이고, i2i·인페인트는 원본 크기로 보내서 숨긴다 */}
+      <div className="-mx-4 shrink-0 border-t border-line px-4 pt-2.5">
+        {!isScene && !source ? (
+          <QuickResolution
+            width={request.width}
+            height={request.height}
+            onPick={(width, height) => patch({ width, height })}
+          />
+        ) : null}
+      </div>
 
       {/* 생성 행: 배치 / 생성 */}
       <div className="flex shrink-0 items-center gap-2">
@@ -741,7 +723,7 @@ export function PromptPanel(): React.JSX.Element {
           <Button
             variant="accent"
             size="lg"
-            className="h-10 flex-1 gap-2"
+            className="relative h-10 flex-1 gap-2"
             disabled={!generating && sceneReserved === 0}
             loading={generating}
             title={
@@ -754,22 +736,106 @@ export function PromptPanel(): React.JSX.Element {
             onClick={() => void generateAllReserved()}
           >
             예약 {sceneReserved.toLocaleString()}장 생성
+            {!generating && (
+              <CostTag free={summary.free} text={`장당 ${summary.cost.toLocaleString()}`} />
+            )}
           </Button>
         ) : (
           <Button
             variant="accent"
             size="lg"
-            className="h-10 flex-1 gap-2"
+            className="relative h-10 flex-1 gap-2"
             title={anlasTooltip(anlas, batchCount)}
             onClick={() => void generate()}
           >
             생성
+            <CostTag free={summary.free} text={`${summary.cost.toLocaleString()} Anlas`} />
           </Button>
         )}
       </div>
 
       <ParamsDialog open={paramsOpen} onOpenChange={setParamsOpen} />
     </aside>
+  )
+}
+
+/** 생성 단추 오른쪽 끝의 비용 표시 (무료면 「무료」) */
+function CostTag({ free, text }: { free: boolean; text: string }): React.JSX.Element {
+  return (
+    <span className="pointer-events-none absolute right-2.5 rounded px-1.5 py-px text-[11px] font-semibold tabular-nums text-on-accent/85 ring-1 ring-on-accent/30">
+      {free ? '무료' : text}
+    </span>
+  )
+}
+
+const QUICK_RESOLUTIONS = [
+  { key: 'portrait', label: '세로', width: 832, height: 1216 },
+  { key: 'landscape', label: '가로', width: 1216, height: 832 },
+  { key: 'square', label: '정사각', width: 1024, height: 1024 }
+] as const
+
+/** 비율 모양 (세로·가로·정사각) */
+function RatioShape({ ratio }: { ratio: 'portrait' | 'landscape' | 'square' }): React.JSX.Element {
+  const size =
+    ratio === 'portrait' ? 'h-3.5 w-2.5' : ratio === 'landscape' ? 'h-2.5 w-3.5' : 'size-3'
+  return <span className={cn('shrink-0 rounded-[2px] border-[1.5px] border-current', size)} />
+}
+
+/** 생성 패널 해상도 줄: 기본 세 비율은 한 번에, 나머지는 「⋯」 목록 */
+function QuickResolution({
+  width,
+  height,
+  onPick
+}: {
+  width: number
+  height: number
+  onPick: (width: number, height: number) => void
+}): React.JSX.Element {
+  const basic = QUICK_RESOLUTIONS.some((r) => r.width === width && r.height === height)
+  const item = 'flex h-8 items-center justify-center gap-1.5 rounded-md text-[12px] font-medium'
+  return (
+    <div className="flex items-center gap-1">
+      {QUICK_RESOLUTIONS.map((r) => {
+        const on = r.width === width && r.height === height
+        return (
+          <button
+            key={r.key}
+            title={`${r.width} × ${r.height}`}
+            aria-pressed={on}
+            onClick={() => onPick(r.width, r.height)}
+            className={cn(
+              item,
+              'flex-1',
+              on
+                ? 'bg-accent-soft text-accent-text'
+                : 'text-muted hover:bg-surface-2 hover:text-ink'
+            )}
+          >
+            <RatioShape ratio={r.key} />
+            {r.label}
+          </button>
+        )
+      })}
+      <ResolutionPicker
+        width={width}
+        height={height}
+        onPick={onPick}
+        trigger={
+          <button
+            title="다른 해상도 (대형·직접 추가)"
+            className={cn(
+              item,
+              'shrink-0 px-2 tabular-nums',
+              basic
+                ? 'text-faint hover:bg-surface-2 hover:text-ink'
+                : 'bg-accent-soft text-accent-text'
+            )}
+          >
+            {basic ? <MoreHorizontal size={15} /> : `${width}×${height}`}
+          </button>
+        }
+      />
+    </div>
   )
 }
 

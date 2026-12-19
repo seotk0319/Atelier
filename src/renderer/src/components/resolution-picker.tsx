@@ -15,13 +15,16 @@ export function ResolutionPicker({
   height,
   onPick,
   disabled,
-  className
+  className,
+  trigger
 }: {
   width: number
   height: number
   onPick: (width: number, height: number) => void
   disabled?: boolean
   className?: string
+  /** 기본 단추 대신 쓸 여는 단추 (생성 패널의 「⋯」). 주면 목록 폭은 고정 */
+  trigger?: React.ReactElement
 }): React.JSX.Element {
   const custom = useResolutionsStore((s) => s.custom)
   const add = useResolutionsStore((s) => s.add)
@@ -57,18 +60,23 @@ export function ResolutionPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
-          disabled={disabled}
-          className={cn(
-            'flex h-8 items-center gap-1.5 rounded-md border border-line bg-paper px-2.5 text-[13px] disabled:opacity-50',
-            className
-          )}
-        >
-          <span className="min-w-0 flex-1 truncate text-left">{currentLabel}</span>
-          <ChevronDown size={14} className="shrink-0 text-muted" />
-        </button>
+        {trigger ?? (
+          <button
+            disabled={disabled}
+            className={cn(
+              'flex h-8 items-center gap-1.5 rounded-md border border-line bg-paper px-2.5 text-[13px] disabled:opacity-50',
+              className
+            )}
+          >
+            <span className="min-w-0 flex-1 truncate text-left">{currentLabel}</span>
+            <ChevronDown size={14} className="shrink-0 text-muted" />
+          </button>
+        )}
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] p-1">
+      <PopoverContent
+        align={trigger ? 'end' : 'start'}
+        className={cn('p-1', trigger ? 'w-56' : 'w-[var(--radix-popover-trigger-width)]')}
+      >
         <div className="max-h-72 overflow-y-auto">
           {RESOLUTIONS.map((r) => (
             <button
