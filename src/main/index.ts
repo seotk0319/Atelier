@@ -27,8 +27,9 @@ import { createPreviewGate } from './nai/preview-gate'
 import { broadcast, registerIpcHandlers } from './ipc'
 import { logBalance } from './nai/anlas-log'
 import { logGeneratedImage } from './nai/account-usage'
-import { fetchAnlasBalance, generateImageStream, generateImageZip } from './nai/client'
-import { checkFreeGeneration } from './nai/spending-policy'
+import { generateImageStream, generateImageZip } from './nai/client'
+import { accountRemaining, refreshUsage } from './nai/quota-cache'
+import { checkGenerationPolicy } from './nai/spending-policy'
 import { enabledCharRefRows, enabledVibeRows } from './refs/repo'
 import { snapNaiResolution } from './nai/resolution'
 import { prepareCharRefs, prepareExtraCharRefs, prepareVibes } from './refs/prepare'
@@ -239,9 +240,9 @@ app.whenReady().then(async () => {
           ? rawRequest.allowAnlas === true
           : PROFILE !== 1 || getSetting('anlas_spending') !== '0'
       const ensureFree = async (): Promise<void> => {
-        if (maySpend()) return
+        if (!isV5Model(rawRequest.model) && maySpend()) return
         const rows = supportsVibes(rawRequest.model) && !fromClaude ? enabledVibeRows() : []
-        await checkFreeGeneration(token, rawRequest, {
+        await checkGenerationPolicy(account, rawRequest, maySpend, {
           characterCount: crefCount,
           vibeCount: rows.length,
           unencodedVibes: rows.filter((r) => !r.encoded || r.encodedIe !== r.infoExtracted).length
@@ -364,17 +365,11 @@ app.whenReady().then(async () => {
       const streamingOn = getSetting('gen_streaming') !== '0'
       const useZip = !streamingOn
       // 준비 중 토글/레퍼런스가 바뀌어도 실제 전송 구성으로 재검사한다. 이미 보낸 요청은 소급 취소하지 않는다.
-      if (!maySpend()) {
-        await checkFreeGeneration(
-          token,
-          { ...request, source },
-          {
-            characterCount: characterReferences.length,
-            vibeCount: vibes.length,
-            unencodedVibes: 0
-          }
-        )
-      }
+      await checkGenerationPolicy(account, { ...request, source }, maySpend, {
+        characterCount: characterReferences.length,
+        vibeCount: vibes.length,
+        unencodedVibes: 0
+      })
       signal.throwIfAborted()
       const { png, sentPayload } = useZip
         ? await generateImageZip(token, request, buildOpts, signal)
@@ -449,20 +444,24 @@ app.whenReady().then(async () => {
         broadcast('scenes:changed', { sceneId: request.sceneId, filePath: saved.filePath })
 
       // 생성 후 잔액 갱신 (실사용량 추적의 진실 공급원) — 실패해도 생성 흐름엔 영향 없음
-      void fetchAnlasBalance(token).then(({ anlas, v5Usage }) => {
-        // 기존 상단 잔액과 Anlas 사용 로그는 대표 계정(계정 1)의 값만 유지한다.
-        // 계정 2 이상 잔액을 섞으면 계정 전환이 사용량으로 잘못 계산된다.
-        const primaryId = getNaiAccounts()[0]?.id
-        if (account.id === primaryId && anlas !== null) {
-          logBalance(anlas)
-          broadcast('anlas:balance', { anlas, v5Usage })
-        }
-      })
-
+      void refreshUsage(account.id, token)
+        .then(({ anlas, v5Usage }) => {
+          queue.refreshUsage()
+          // 기존 상단 잔액과 Anlas 사용 로그는 대표 계정(계정 1)의 값만 유지한다.
+          // 계정 2 이상 잔액을 섞으면 계정 전환이 사용량으로 잘못 계산된다.
+          const primaryId = getNaiAccounts()[0]?.id
+          if (account.id === primaryId && anlas !== null) {
+            logBalance(anlas)
+            broadcast('anlas:balance', { anlas, v5Usage })
+          }
+        })
+        .catch(() => undefined)
       return saved.filePath
     },
     {
       getAccounts: () => getNaiAccounts(),
+      getAccountRemaining: accountRemaining,
+      refreshAccountRemaining: (account) => refreshUsage(account.id, account.token),
       accelerationAvailable: PROFILE === 1,
       isAccelerationEnabled: () => getSetting('acceleration_mode') === '1',
       getAccelerationExcluded: () => getAccelerationExcluded(),

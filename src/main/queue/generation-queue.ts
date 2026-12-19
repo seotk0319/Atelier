@@ -1,3 +1,4 @@
+import { isV5Model } from '../../shared/nai-models'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'crypto'
 import type {
@@ -17,7 +18,9 @@ const RETRY_MAX_MS = 20000
 export class AccountPausedError extends Error {
   constructor(
     message: string,
-    public readonly retryAfterMs = 60000
+    public readonly retryAfterMs = 60000,
+    public readonly force = false,
+    public readonly v5Only = false
   ) {
     super(message)
     this.name = 'AccountPausedError'
@@ -31,6 +34,8 @@ export interface GenerationAccount {
 }
 
 export interface GenerationQueueOptions {
+  refreshAccountRemaining?: (account: GenerationAccount) => Promise<unknown>
+  getAccountRemaining?: (id: string) => number | undefined
   getAccounts?: () => GenerationAccount[]
   accelerationAvailable?: boolean
   isAccelerationEnabled?: () => boolean
@@ -73,7 +78,13 @@ export class GenerationQueue extends EventEmitter {
   private activeAccounts = new Map<string, string>()
   private coolingAccounts = new Set<string>()
   private blockedAccounts = new Set<string>()
-  private pausedAccounts = new Map<string, { reason: string; retryAt: number }>()
+  private pausedAccounts = new Map<string, { reason: string; retryAt: number; force: boolean }>()
+  private v5Paused = new Map<string, { reason: string; retryAt: number }>()
+  private readonly refreshRemaining: GenerationQueueOptions['refreshAccountRemaining']
+  private lastRestRefresh = new Map<string, number>()
+  private restTimer?: ReturnType<typeof setTimeout>
+  private readonly getRemaining: GenerationQueueOptions['getAccountRemaining']
+  private v5Cooldown = new Map<string, ReturnType<typeof setTimeout>>()
   private pauseTimer?: ReturnType<typeof setTimeout>
   private delayMs = 600
   private resetVersion = 0
@@ -93,6 +104,8 @@ export class GenerationQueue extends EventEmitter {
   ) {
     super()
     // 기존 단위 테스트와 단일 계정 소비자는 옵션 없이도 정확히 직렬 동작한다.
+    this.refreshRemaining = options.refreshAccountRemaining
+    this.getRemaining = options.getAccountRemaining
     this.getAccounts =
       options.getAccounts ?? (() => [{ id: 'default', name: '계정 1', token: 'default' }])
     this.accelerationAvailable = options.accelerationAvailable ?? false
@@ -148,7 +161,7 @@ export class GenerationQueue extends EventEmitter {
   private enqueueRequests(requests: GenerationRequest[], reservation = false): QueueEnqueueResult {
     if (requests.length === 0) return { ids: [] }
     const accounts = this.accountsForNewBatch()
-    const blockedReason = this.blockedReason(accounts)
+    const blockedReason = this.blockedReason(accounts, requests)
     if (blockedReason) return { ids: [], blockedReason }
 
     const allowedAccountIds = accounts.map((account) => account.id)
@@ -218,6 +231,10 @@ export class GenerationQueue extends EventEmitter {
     this.activeAccounts.clear()
     this.coolingAccounts.clear()
     this.blockedAccounts.clear()
+    for (const timer of this.v5Cooldown.values()) clearTimeout(timer)
+    this.v5Cooldown.clear()
+    this.v5Paused.clear()
+    clearTimeout(this.restTimer)
     this.pausedAccounts.clear()
     clearTimeout(this.pauseTimer)
     this.items.clear()
@@ -231,12 +248,113 @@ export class GenerationQueue extends EventEmitter {
 
   /** 계정 추가/삭제 또는 가속 토글 뒤 UI와 대기열을 즉시 다시 계산한다. */
   refreshConfiguration(): void {
-    if (this.isAnlasSpendingEnabled()) this.pausedAccounts.clear()
+    if (this.isAnlasSpendingEnabled()) {
+      for (const [id, state] of this.pausedAccounts)
+        if (!state.force) this.pausedAccounts.delete(id)
+    }
     // 401·402·403으로 막은 계정은 토큰을 바꾸거나(같은 id로 저장된다) 계정을 고친 뒤 다시 써 본다.
     // 지우지 않으면 앱을 다시 켜기 전까지 새 생성이 'busy'로 거절된다.
     this.blockedAccounts.clear()
     this.emitChanged()
     this.pump()
+  }
+
+  refreshUsage(): void {
+    this.emitChanged()
+    this.pump()
+  }
+
+  // 생성 중이거나 기본 지연 중인 계정도 평균에 포함한다.
+  private balance(accounts: GenerationAccount[]): Map<string, number> {
+    const gaps = new Map<string, number>()
+    if (!this.accelerationEnabled() || !this.getRemaining) return gaps
+    let sum = 0
+    for (const { id } of accounts) {
+      if (this.blockedAccounts.has(id) || this.pausedAccounts.has(id) || this.v5Paused.has(id))
+        continue
+      const value = this.getRemaining(id)
+      if (value === undefined || !Number.isFinite(value)) continue
+      gaps.set(id, value)
+      sum += value
+    }
+    if (!gaps.size) return gaps
+    const mean = sum / gaps.size
+    for (const [id, value] of gaps) gaps.set(id, mean - value)
+    return gaps
+  }
+
+  // 접수 뒤 계정 구성이 바뀌어도 실제 할당 대상 전부를 쉬게 하지는 않는다.
+  private canRest(
+    allowed: string[],
+    accounts: GenerationAccount[],
+    gaps: Map<string, number>
+  ): boolean {
+    return accounts.some(
+      ({ id }) =>
+        allowed.includes(id) &&
+        !this.blockedAccounts.has(id) &&
+        !this.pausedAccounts.has(id) &&
+        !this.v5Paused.has(id) &&
+        (gaps.get(id) ?? 0) <= 30
+    )
+  }
+
+  private resting(accounts: GenerationAccount[], gaps: Map<string, number>): GenerationAccount[] {
+    const candidates = accounts.filter(
+      (a) => this.isAccountIdle(a.id) && (gaps.get(a.id) ?? 0) > 30
+    )
+    if (!candidates.length) return []
+    const ids = new Set<string>()
+    for (const item of this.items.values()) {
+      if (item.state !== 'pending' || !isV5Model(item.request.model)) continue
+      const allowed = this.effectiveAllowed(item)
+      if (this.canRest(allowed, accounts, gaps))
+        for (const a of candidates) if (allowed.includes(a.id)) ids.add(a.id)
+      if (ids.size === candidates.length) break
+    }
+    return candidates.filter((a) => ids.has(a.id))
+  }
+
+  private scheduleRestRefresh(): void {
+    clearTimeout(this.restTimer)
+    if (!this.refreshRemaining || !this.accelerationEnabled() || !this.nextPending()) return
+    const accounts = this.getAccounts().filter((a) => a.id && a.token.trim())
+    const gaps = this.balance(this.usableAccounts(accounts))
+    const now = Date.now(),
+      version = this.resetVersion
+    let wait = Infinity
+    for (const account of this.resting(accounts, gaps)) {
+      const last = this.lastRestRefresh.get(account.id) ?? -Infinity
+      if (now - last >= 120000) {
+        this.lastRestRefresh.set(account.id, now)
+        void this.refreshRemaining(account)
+          .then(() => {
+            if (version === this.resetVersion) this.refreshUsage()
+          })
+          .catch(() => undefined)
+      }
+      wait = Math.min(wait, 120000 - (now - this.lastRestRefresh.get(account.id)!))
+    }
+    if (Number.isFinite(wait)) {
+      this.restTimer = setTimeout(() => this.refreshUsage(), wait)
+      this.restTimer.unref?.()
+    }
+  }
+
+  private expirePauses(): void {
+    for (const pauses of [this.pausedAccounts, this.v5Paused]) {
+      for (const [id, state] of pauses) if (state.retryAt <= Date.now()) pauses.delete(id)
+    }
+  }
+
+  private quotaWaiting(item: InternalQueueItem): boolean {
+    return (
+      this.v5Paused.size > 0 &&
+      isV5Model(item.request.model) &&
+      this.effectiveAllowed(item).every(
+        (id) => this.v5Paused.has(id) || this.blockedAccounts.has(id) || this.pausedAccounts.has(id)
+      )
+    )
   }
 
   isAccountBusy(id: string): boolean {
@@ -250,11 +368,12 @@ export class GenerationQueue extends EventEmitter {
     for (const item of this.items.values()) {
       if (item.state === 'pending') {
         pending++
-        if (!item.priority) batchPending++
+        if (!item.priority && !this.quotaWaiting(item)) batchPending++
       } else if (item.state === 'generating') generating++
     }
     const allAccounts = this.getAccounts().filter((account) => account.id && account.token.trim())
     const accounts = this.usableAccounts(allAccounts)
+    const gaps = this.balance(accounts)
     const busyAccountCount = allAccounts.filter((account) => this.isAccountBusy(account.id)).length
     const availableSlots = accounts.filter((account) => this.isAccountIdle(account.id)).length
     return {
@@ -265,9 +384,19 @@ export class GenerationQueue extends EventEmitter {
       accelerationAvailable: this.accelerationAvailable,
       accelerationEnabled: this.accelerationEnabled(),
       anlasSpendingEnabled: this.isAnlasSpendingEnabled(),
-      pausedAccounts: [...this.pausedAccounts]
+      restingAccounts: this.resting(allAccounts, gaps).map(({ id, name }) => ({
+        id,
+        name,
+        gap: gaps.get(id)!
+      })),
+      pausedAccounts: [
+        ...new Map<string, { reason: string; retryAt: number }>([
+          ...this.pausedAccounts,
+          ...this.v5Paused
+        ])
+      ]
         .filter(([id]) => allAccounts.some((a) => a.id === id))
-        .map(([id, state]) => ({ id, ...state })),
+        .map(([id, { reason, retryAt }]) => ({ id, reason, retryAt })),
       accountCount: allAccounts.length,
       busyAccountCount,
       availableSlots,
@@ -279,9 +408,7 @@ export class GenerationQueue extends EventEmitter {
     // 아무것도 돌지 않을 때 새로 누르면 막아 둔 계정을 한 번 더 써 본다 — 402(Anlas 부족) 뒤 충전했거나
     // 403이 잠깐이었으면 앱을 다시 켜지 않아도 된다. 여전히 막혀 있으면 그 장이 진짜 이유로 실패한다.
     if (this.activeAccounts.size === 0 && !this.nextPending()) this.blockedAccounts.clear()
-    for (const [id, state] of this.pausedAccounts) {
-      if (state.retryAt <= Date.now()) this.pausedAccounts.delete(id)
-    }
+    this.expirePauses()
     const accounts = this.getAccounts().filter((account) => account.id && account.token.trim())
     return this.usableAccounts(accounts)
   }
@@ -298,10 +425,17 @@ export class GenerationQueue extends EventEmitter {
     return this.accelerationAvailable && this.isAccelerationEnabled()
   }
 
-  private blockedReason(accounts: GenerationAccount[]): QueueEnqueueBlockedReason | undefined {
+  private blockedReason(
+    accounts: GenerationAccount[],
+    requests: GenerationRequest[]
+  ): QueueEnqueueBlockedReason | undefined {
     if (accounts.length === 0) return 'no-account'
     // 바로 뽑기만 남아 있으면 예약 묶음은 그 뒤에 줄 선다.
-    if (this.nextPending(false)) return 'pending'
+    if (this.nextPending(false)) {
+      if (requests.some((r) => isV5Model(r.model))) return 'pending'
+      for (const item of this.items.values())
+        if (item.state === 'pending' && !item.priority && !this.quotaWaiting(item)) return 'pending'
+    }
     if (this.hasLiveQuick()) return undefined
     if (!accounts.some((account) => this.isAccountIdle(account.id))) return 'busy'
     return undefined
@@ -348,18 +482,19 @@ export class GenerationQueue extends EventEmitter {
     } finally {
       this.pumping = false
       this.schedulePausedWake()
+      this.scheduleRestRefresh()
     }
   }
 
   private schedulePausedWake(): void {
     clearTimeout(this.pauseTimer)
-    if (!this.nextPending() || !this.pausedAccounts.size) return
-    const at = Math.min(...[...this.pausedAccounts.values()].map((s) => s.retryAt))
+    if (!this.pausedAccounts.size && !this.v5Paused.size) return
+    const at = Math.min(
+      ...[...this.pausedAccounts.values(), ...this.v5Paused.values()].map((s) => s.retryAt)
+    )
     this.pauseTimer = setTimeout(
       () => {
-        for (const [id, state] of this.pausedAccounts) {
-          if (state.retryAt <= Date.now()) this.pausedAccounts.delete(id)
-        }
+        this.expirePauses()
         this.emitChanged()
         this.pump()
       },
@@ -374,12 +509,23 @@ export class GenerationQueue extends EventEmitter {
     // 바로 뽑기(priority)를 먼저, 그다음 예약 순서대로.
     const pending = [...this.items.values()].filter((item) => item.state === 'pending')
     const ordered = [...pending.filter((i) => i.priority), ...pending.filter((i) => !i.priority)]
+    const gaps = this.balance(this.usableAccounts(accounts))
     for (const item of ordered) {
       const allowed = this.effectiveAllowed(item)
+      const v5 = isV5Model(item.request.model ?? '')
+      const balanceV5 = v5 && gaps.size > 0
+      const canRest = balanceV5 && this.canRest(allowed, accounts, gaps)
       for (let offset = 0; offset < accounts.length; offset++) {
         const index = (this.roundRobinIndex + offset) % accounts.length
         const account = accounts[index]
+        if (v5 && this.v5Paused.has(account.id)) continue
         if (!allowed.includes(account.id) || !this.isAccountIdle(account.id)) continue
+        if (
+          balanceV5 &&
+          ((this.v5Cooldown.has(account.id) && gaps.has(account.id)) ||
+            (canRest && (gaps.get(account.id) ?? 0) > 30))
+        )
+          continue
         this.roundRobinIndex = (index + 1) % accounts.length
         return { item, account }
       }
@@ -403,8 +549,14 @@ export class GenerationQueue extends EventEmitter {
       if (controller.signal.aborted || isAbortError(error)) {
         this.markTerminal(item, 'cancelled')
       } else if (error instanceof AccountPausedError) {
-        if (!this.isAnlasSpendingEnabled())
+        if (error.v5Only)
+          this.v5Paused.set(account.id, {
+            reason: error.message,
+            retryAt: Date.now() + error.retryAfterMs
+          })
+        else if (error.force || !this.isAnlasSpendingEnabled())
           this.pausedAccounts.set(account.id, {
+            force: error.force,
             reason: error.message,
             retryAt: Date.now() + error.retryAfterMs
           })
@@ -431,7 +583,34 @@ export class GenerationQueue extends EventEmitter {
       if (item.state !== 'pending') this.releaseHeavyFields(item)
       this.pruneTerminalItems()
       this.flushReturnedReservations()
-      const shouldDelay = this.delayMs > 0 && !!this.nextPending()
+      const next = this.nextPending(true, account.id)
+      if (
+        next &&
+        item.state === 'done' &&
+        this.accelerationEnabled() &&
+        isV5Model(item.request.model) &&
+        isV5Model(next.request.model)
+      ) {
+        const accounts = this.getAccounts().filter((a) => a.id && a.token.trim())
+        const gap = this.balance(this.usableAccounts(accounts)).get(account.id) ?? 0
+        if (gap > 5 && gap <= 30) {
+          // 추가 지연은 V5에만 적용한다. 중간에 들어오는 V4.5는 기본 지연 뒤 바로 처리한다.
+          clearTimeout(this.v5Cooldown.get(account.id))
+          const timer = setTimeout(
+            () => {
+              this.v5Cooldown.delete(account.id)
+              this.pump()
+            },
+            this.delayMs + Math.round(gap * 500)
+          )
+          timer.unref?.()
+          this.v5Cooldown.set(account.id, timer)
+        }
+      }
+      const shouldDelay =
+        this.delayMs > 0 &&
+        !!this.nextPending() &&
+        !(item.state === 'pending' && this.v5Paused.has(account.id))
       if (shouldDelay) this.coolingAccounts.add(account.id)
       this.emitChanged()
 
@@ -494,11 +673,16 @@ export class GenerationQueue extends EventEmitter {
   }
 
   /** includeQuick=false면 예약 묶음 항목만 본다 (바로 뽑기 제외). */
-  private nextPending(includeQuick = true): InternalQueueItem | undefined {
+  private nextPending(includeQuick = true, accountId?: string): InternalQueueItem | undefined {
+    let first: InternalQueueItem | undefined
     for (const item of this.items.values()) {
-      if (item.state === 'pending' && (includeQuick || !item.priority)) return item
+      if (item.state !== 'pending') continue
+      if (accountId && !this.effectiveAllowed(item).includes(accountId)) continue
+      if (item.priority) {
+        if (includeQuick) return item
+      } else first ??= item
     }
-    return undefined
+    return first
   }
 
   /** 삭제되었거나 인증 오류로 정지된 계정만 허용하는 작업은 영원히 pending으로 남기지 않는다. */

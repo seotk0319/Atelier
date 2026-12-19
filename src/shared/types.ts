@@ -180,6 +180,7 @@ export interface QueueStatus {
   accelerationAvailable: boolean
   accelerationEnabled: boolean
   anlasSpendingEnabled?: boolean
+  restingAccounts?: { id: string; name: string; gap: number }[]
   pausedAccounts?: { id: string; reason: string; retryAt: number }[]
   accountCount: number
   busyAccountCount: number

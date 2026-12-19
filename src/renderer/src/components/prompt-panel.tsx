@@ -604,6 +604,16 @@ export function PromptPanel(): React.JSX.Element {
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1.5 text-[12px] font-medium text-muted">
         {queue?.accelerationAvailable && (
           <>
+            {!!queue.restingAccounts?.length && (
+              <span
+                className="text-[11px] text-accent"
+                title={queue.restingAccounts
+                  .map((a) => a.name + ' · 평균보다 ' + a.gap.toFixed(1) + '%p 낮음')
+                  .join('\n')}
+              >
+                균형 대기 {queue.restingAccounts.length}계정
+              </span>
+            )}
             {!!queue.pausedAccounts?.length && (
               <span
                 className="mr-auto text-[11px] text-accent"

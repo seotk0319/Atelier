@@ -112,6 +112,7 @@ import {
 } from './db/settings'
 import { anlasUsage, logBalance } from './nai/anlas-log'
 import { getTodayGenerationUsage } from './nai/account-usage'
+import { forgetUsage, refreshUsage } from './nai/quota-cache'
 import { fetchAnlasBalance } from './nai/client'
 import {
   getImagePayload,
@@ -434,6 +435,8 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
   handle('nai:setToken', async ({ token }) => {
     const result = await verifyToken(token)
     if (result.valid) {
+      const previous = getNaiAccounts()[0]
+      if (previous) forgetUsage(previous.id)
       setNaiToken(token)
       ctx.queue.refreshConfiguration()
     }
@@ -443,6 +446,8 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
   handle('nai:tokenStatus', () => getNaiTokenInfo())
   handle('nai:revealToken', () => ({ token: getNaiToken() }))
   handle('nai:deleteToken', () => {
+    const previous = getNaiAccounts()[0]
+    if (previous) forgetUsage(previous.id)
     deleteNaiToken()
     ctx.queue.refreshConfiguration()
   })
@@ -468,6 +473,7 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
     const deleted = deleteNaiAccount(id)
     if (!deleted) return { deleted: false, error: '계정을 찾지 못했습니다' }
     ctx.queue.refreshConfiguration()
+    forgetUsage(id)
     return { deleted: true }
   })
   handle('nai:balance', async () => {
@@ -482,7 +488,7 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
     const accounts = getNaiAccounts()
     const items = await Promise.all(
       accounts.map(async (account) => {
-        const { anlas, tier, v5Usage } = await fetchAnlasBalance(account.token)
+        const { anlas, tier, v5Usage } = await refreshUsage(account.id, account.token)
         return {
           accountId: account.id,
           anlas,
@@ -491,6 +497,7 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
         }
       })
     )
+    ctx.queue.refreshUsage()
     // 네트워크 조회 중 자정이 지나거나 생성이 끝나도 최신 날짜/장수를 반환한다.
     const daily = getTodayGenerationUsage()
     return {
