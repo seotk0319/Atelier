@@ -172,13 +172,20 @@ export function MetadataDialog(): React.JSX.Element {
                     )}
                   >
                     {meta.characterPrompts.map((c, i) => (
-                      <div key={i} className="rounded-md border border-line bg-surface-2/40 p-2">
-                        <p className="break-words font-mono text-[12px] text-ink">{c.prompt}</p>
-                        {c.negativePrompt && (
-                          <p className="mt-1 break-words font-mono text-[11px] text-faint">
-                            uc: {c.negativePrompt}
-                          </p>
-                        )}
+                      <div
+                        key={i}
+                        className="flex items-start gap-1.5 rounded-md border border-line bg-surface-2/40 p-2"
+                      >
+                        {/* 앱 전체가 글자 선택을 막아 두므로 여기는 드래그 선택을 연다 */}
+                        <div className="min-w-0 flex-1 cursor-text select-text">
+                          <p className="break-words font-mono text-[12px] text-ink">{c.prompt}</p>
+                          {c.negativePrompt && (
+                            <p className="mt-1 break-words font-mono text-[11px] text-faint">
+                              uc: {c.negativePrompt}
+                            </p>
+                          )}
+                        </div>
+                        <CopyButton value={c.prompt} label={`캐릭터 ${i + 1} 복사`} />
                       </div>
                     ))}
                   </div>
