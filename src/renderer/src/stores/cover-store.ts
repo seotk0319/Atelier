@@ -104,6 +104,9 @@ interface CoverState {
   archive: CoverArchiveItem[]
   loadArchive: () => Promise<void>
   removeArchive: (id: string) => Promise<void>
+  /** 배경 기록을 2배 확장해 새 기록으로 넣는다 (Anlas 사용). 진행 중인 기록 id */
+  upscaleArchive: (id: string) => Promise<void>
+  upscaling: string[]
   /** 기록에서 지금 작품으로 다시 넣기. phrase 는 typoId(없으면 고른 타이포)의 문구로 */
   addFromArchive: (id: string, as: CoverKind | 'phrase', typoId?: string) => Promise<void>
   /** 배치·배경 위치·액자 되돌리기 가능 여부 */
@@ -445,6 +448,24 @@ export const useCoverStore = create<CoverState>((set, get) => {
       const seq = ++archiveSeq
       const { items } = await window.nais.invoke('cover:archiveList', undefined)
       if (seq === archiveSeq) set({ archive: items })
+    },
+
+    upscaling: [],
+    upscaleArchive: async (id) => {
+      if (get().upscaling.includes(id)) return
+      set((s) => ({ upscaling: [...s.upscaling, id] }))
+      toast('2배 확장 중…', 'info')
+      try {
+        const res = await window.nais.invoke('cover:archiveUpscale', { id })
+        if ('error' in res) {
+          toast('2배 확장 실패: ' + res.error, 'error')
+          return
+        }
+        await get().loadArchive()
+        toast('2배 확장본을 기록에 넣었어요', 'success')
+      } finally {
+        set((s) => ({ upscaling: s.upscaling.filter((x) => x !== id) }))
+      }
     },
 
     removeArchive: async (id) => {

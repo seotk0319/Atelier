@@ -1,4 +1,4 @@
-import { Check, History, ImageIcon, TextQuote, Trash2, Type } from 'lucide-react'
+import { Check, Expand, History, ImageIcon, Loader2, TextQuote, Trash2, Type } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { CoverArchiveItem, CoverKind, CoverProject } from '@shared/cover'
 import { cn } from '../../lib/utils'
@@ -221,6 +221,7 @@ function ArchiveTile({
     if (ok) await useCoverStore.getState().removeArchive(item.id)
   }
   const isBg = item.kind === 'background'
+  const upscaling = useCoverStore((s) => s.upscaling.includes(item.id))
   const target = defaultTarget(item.kind)
   const actionLabel =
     target === 'backgrounds'
@@ -268,6 +269,11 @@ function ArchiveTile({
             {item.kind === 'phrase' ? '문구 · ' : ''}
             {shortDate(item.addedAt)}
           </span>
+          {upscaling && (
+            <span className="pointer-events-none absolute inset-0 grid place-items-center bg-black/35 text-white">
+              <Loader2 size={18} className="animate-spin" />
+            </span>
+          )}
           {used && (
             <span
               className="pointer-events-none absolute left-1 top-1 grid size-4 place-items-center rounded-full bg-accent-fill text-on-accent"
@@ -299,6 +305,25 @@ function ArchiveTile({
         <ContextMenuItem disabled={!hasTypo} onSelect={() => add('phrase')}>
           <TextQuote size={13} className="text-muted" /> 고른 타이포에 문구로 붙이기
         </ContextMenuItem>
+        {isBg && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              disabled={upscaling}
+              title={
+                'NAI 업스케일러로 ' +
+                item.width * 2 +
+                '×' +
+                item.height * 2 +
+                ' 확장본을 기록에 넣어요 (Anlas 사용)'
+              }
+              onSelect={() => void useCoverStore.getState().upscaleArchive(item.id)}
+            >
+              <Expand size={13} className="text-muted" /> 2배 확장
+              <span className="ml-auto pl-3 text-[11px] text-faint">Anlas</span>
+            </ContextMenuItem>
+          </>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem danger onSelect={() => void remove()}>
           <Trash2 size={13} /> 기록에서 빼기

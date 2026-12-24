@@ -1098,6 +1098,8 @@ export interface IpcInvokeMap {
   }
   'cover:archiveList': { req: undefined; res: { items: CoverArchiveItem[] } }
   'cover:archiveDelete': { req: { id: string }; res: void }
+  /** 표지 기록의 배경을 2배 확장해 새 기록으로 넣는다 (NAI 업스케일러, Anlas 사용) */
+  'cover:archiveUpscale': { req: { id: string }; res: { id: string } | { error: string } }
   /** 작품 파일과 그 작품의 모든 이미지·마스크 삭제 */
   'cover:delete': { req: { id: string }; res: void }
   'cover:putBlob': { req: { bytes: Uint8Array }; res: { key: string } | { error: string } }

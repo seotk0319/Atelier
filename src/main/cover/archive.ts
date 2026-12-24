@@ -345,6 +345,65 @@ export function deleteCoverArchive(id: string): Promise<void> {
   })
 }
 
+/**
+ * 배경 기록의 2배 확장본을 새 기록으로 넣는다. 검열 마스크가 있으면 같은 배율로 늘려 함께 둔다
+ * (마스크를 잃으면 확장본으로 만든 표지에서 가림이 빠진다). 새 기록 id를 돌려준다.
+ */
+export function addUpscaledCoverArchive(sourceId: string, png: Buffer): Promise<string> {
+  return serial(async () => {
+    const idx = await load()
+    const src = idx.entries.find((x) => entryId(x) === sourceId)
+    if (!src || src.kind !== 'background') throw new Error('배경 기록을 찾지 못했어요')
+    const meta = await sharp(png).metadata()
+    if (!meta.width || !meta.height) throw new Error('확장한 그림을 읽지 못했어요')
+    const hash = sha1(png)
+    let maskHash: string | null = null
+    if (src.maskHash && existsSync(maskPath(src.maskHash))) {
+      const mask = await sharp(await fsp.readFile(maskPath(src.maskHash)))
+        .resize(meta.width, meta.height, { fit: 'fill', kernel: 'nearest' })
+        .png()
+        .toBuffer()
+      maskHash = sha1(mask)
+      await writeIfMissing(maskPath(maskHash), mask)
+    }
+    const now = Date.now()
+    const e: Entry = {
+      hash,
+      ext: 'png',
+      kind: 'background',
+      name: src.name.replace(/(\s2x)*$/, '') + ' 2x',
+      width: meta.width,
+      height: meta.height,
+      maskHash,
+      projectId: src.projectId,
+      projectName: src.projectName,
+      addedAt: now,
+      usedAt: now
+    }
+    const id = entryId(e)
+    const old = idx.entries.find((x) => entryId(x) === id)
+    if (old) {
+      old.usedAt = now
+      old.maskHash = maskHash
+    } else {
+      await writeIfMissing(imagePath(e), png)
+      await makeThumb(hash, png)
+      idx.entries.push(e)
+    }
+    await persist(idx)
+    return id
+  })
+}
+
+/** 배경 기록 하나의 보관본 경로 (2배 확장에 쓴다) */
+export async function coverArchiveSource(
+  id: string
+): Promise<{ path: string; kind: CoverArchiveKind } | null> {
+  const idx = await load()
+  const e = idx.entries.find((x) => entryId(x) === id)
+  return e && existsSync(imagePath(e)) ? { path: imagePath(e), kind: e.kind } : null
+}
+
 /** 보관본을 표지로 다시 가져올 때 원래 이름을 쓴다 */
 export async function coverArchiveName(path: string): Promise<string | null> {
   const base = resolve(dir())

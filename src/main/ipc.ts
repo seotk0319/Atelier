@@ -218,7 +218,7 @@ import {
   readColorGradePreviewSource
 } from './images/color-grade-service'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { readdir } from 'fs/promises'
+import { readFile, readdir } from 'fs/promises'
 import { basename, extname, join, resolve } from 'path'
 import sharp from 'sharp'
 import { verifyToken } from './nai/client'
@@ -535,6 +535,29 @@ export function registerIpcHandlers(ctx: { dbVersion: number; queue: GenerationQ
   handle('cover:delete', ({ id }) => cover.deleteCoverProject(id))
   handle('cover:archiveList', async () => ({ items: await cover.coverArchiveItems() }))
   handle('cover:archiveDelete', ({ id }) => coverArchive.deleteCoverArchive(id))
+  // 표지 기록의 배경을 NAI 업스케일러로 2배 확장해 새 기록으로 넣는다 (Anlas 사용)
+  handle('cover:archiveUpscale', async ({ id }) => {
+    const token = getNaiToken()
+    if (!token) return { error: 'NAI 토큰이 설정되지 않았습니다' }
+    try {
+      const src = await coverArchive.coverArchiveSource(String(id))
+      if (!src || src.kind !== 'background') return { error: '배경 기록만 확장할 수 있어요' }
+      const input = await sharp(await readFile(src.path))
+        .png()
+        .toBuffer()
+      const png = await upscaleImage(token, input.toString('base64'))
+      const newId = await coverArchive.addUpscaledCoverArchive(String(id), png)
+      void fetchAnlasBalance(token).then(({ anlas, v5Usage }) => {
+        if (anlas !== null) {
+          logBalance(anlas)
+          broadcast('anlas:balance', { anlas, v5Usage })
+        }
+      })
+      return { id: newId }
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) }
+    }
+  })
   handle('cover:putBlob', async ({ bytes }) => {
     try {
       return await cover.putCoverBlob(bytes)
